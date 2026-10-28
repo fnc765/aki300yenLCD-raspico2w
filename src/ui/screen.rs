@@ -15,7 +15,7 @@ use super::icons;
 use super::scroll::{self, Ink, Line};
 use super::{HEIGHT, WIDTH};
 use crate::font::shinonome;
-use crate::ticker::power::{self, PowerStatus, PowerView};
+use crate::ticker::power::{self, PowerDisplay, PowerStatus, PowerTrend, PowerView};
 
 /// 状態の色分け (`ota::app::Tone` と同じ段階)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +91,8 @@ pub struct View<'a> {
     /// NTP 同期前は None
     pub clock: Option<Clock>,
     pub power: PowerView,
+    pub power_display: PowerDisplay,
+    pub power_trend: Option<&'a PowerTrend>,
     pub place: &'a str,
     /// 取得前は None
     pub weather: Option<WeatherView<'a>>,
@@ -201,6 +203,11 @@ fn fmt_temp(out: &mut String<16>, v: Option<f32>) {
 /// 背景 (明るさ `bg_level` 0..=32) と `view` を描く
 pub fn render(canvas: &mut Canvas, bg: &[Color], bg_level: u8, view: &View, layout: Layout) {
     background::copy_dimmed(bg, canvas.pixels_mut(), bg_level);
+    if view.power.status != PowerStatus::Disabled && view.power_display != PowerDisplay::Normal {
+        render_power_focus(canvas, view);
+        canvas.reset_clip();
+        return;
+    }
     match layout {
         Layout::Glass => render_glass(canvas, view),
         Layout::Dock => render_dock(canvas, view),
@@ -209,9 +216,152 @@ pub fn render(canvas: &mut Canvas, bg: &[Color], bg_level: u8, view: &View, layo
     canvas.reset_clip();
 }
 
+/// Power-focused views use the Glass lower band so the scrolling width matches its drawn area.
+pub fn effective_layout(layout: Layout, display: PowerDisplay, status: PowerStatus) -> Layout {
+    if display != PowerDisplay::Normal && status != PowerStatus::Disabled { Layout::Glass } else { layout }
+}
+
+const POWER_PANEL_X: i32 = 4;
+const POWER_PANEL_W: i32 = 250;
+const POWER_GRAPH_W: i32 = 136;
+const POWER_INFO_RIGHT: i32 = 390;
+
+fn render_power_focus(c: &mut Canvas, view: &View) {
+    let graph = view.power_display == PowerDisplay::Graph;
+    let height = if view.status.expanded { 55 } else { 68 };
+    let panel_w = if graph { POWER_GRAPH_W } else { POWER_PANEL_W };
+    let value_right = POWER_PANEL_X + panel_w - 6;
+    c.panel(POWER_PANEL_X, 4, panel_w, height, &GLASS_PANEL);
+    c.set_clip(Clip::new(8, 6, panel_w - 8, height - 3));
+    let header_y = if graph { 25 } else { 9 };
+    c.tiny("P110M", 11, header_y, palette::SOFT);
+    let color = if view.power.status == PowerStatus::Fresh { palette::AQUA } else { palette::MUTED };
+    let value = view.power.milliwatts.map(power::watts);
+    let number = value.as_ref().map(|v| v.trim_end_matches(" W")).unwrap_or("--");
+    let font = if graph || view.status.expanded || CLOCK.text_width(number) > panel_w - 22 { &MEDIUM } else { &CLOCK };
+    // The graph value shares the clock's top row; metadata and plot have their own rows.
+    let number_limit = panel_w - 22;
+    let font = if font.text_width(number) > number_limit { &SMALL } else { font };
+    if font.text_width(number) > number_limit {
+        // Even the full signed i64 readout fits; never clip significant digits.
+        let ny = if graph { 16 } else { 25 };
+        let end = c.tiny(number, value_right - number.len() as i32 * 5 - 10, ny, color);
+        c.small("W", end + 4, ny - 3, color);
+    } else {
+        let nx = value_right - font.text_width(number) - 10;
+        let ny = if graph { 23 - i32::from(font.height) } else { 19 };
+        let end = c.aa_text(font, number, nx, ny, color);
+        c.small("W", end + 4, ny + i32::from(font.baseline) - 10, color);
+    }
+    let label = match view.power.status {
+        PowerStatus::Fresh => "", PowerStatus::Stale => "old", PowerStatus::Waiting => "wait",
+        PowerStatus::Unavailable => "n/a", PowerStatus::Unsupported => "no meter",
+        PowerStatus::ConfigError => "config", PowerStatus::Disabled => "",
+    };
+    c.tiny(label, POWER_PANEL_X + panel_w - 4 - label.len() as i32 * 5, header_y, color);
+    c.reset_clip();
+    if graph && let Some(trend) = view.power_trend {
+        draw_power_trend(c, trend, height);
+    }
+    // Keep the right edge fixed, with six pixels of padding around the widest visible row.
+    let mut time: String<16> = String::new();
+    if let Some(t) = view.clock { let _ = write!(time, "{:02}:{:02}", t.hour, t.minute); }
+    else { let _ = time.push_str("--:--"); }
+    let seconds_width = if view.clock.is_some() { 2 + SMALL.text_width(":00") } else { 0 };
+    let date = date_text(view.clock);
+    let mut content_w = (MEDIUM.text_width(&time) + seconds_width).max(shinonome::text_width(&date) as i32);
+    let mut temperature: String<16> = String::new();
+    let rain = rain_text(view.weather.and_then(|w| w.rain_pct));
+    let rain_w = 18 + SMALL.text_width(&rain);
+    if let Some(w) = view.weather {
+        fmt_temp(&mut temperature, Some(w.temperature));
+        let _ = temperature.push('°');
+        let icon_w = icons::weather_icon(w.code, is_night(view.clock)).width();
+        content_w = content_w.max(icon_w + 5 + SMALL.text_width(&temperature) + 6 + rain_w);
+        if !view.status.expanded { content_w = content_w.max(shinonome::text_width(w.condition) as i32); }
+    }
+    c.panel(POWER_INFO_RIGHT - content_w - 6, 4, content_w + 12, height, &GLASS_PANEL);
+    c.set_clip(Clip::new(POWER_INFO_RIGHT - content_w, 6, content_w, height - 3));
+    let time_x = POWER_INFO_RIGHT - MEDIUM.text_width(&time) - seconds_width;
+    let end = c.aa_text(&MEDIUM, &time, time_x, 8, palette::WHITE);
+    if let Some(t) = view.clock {
+        time.clear();
+        let _ = write!(time, ":{:02}", t.second);
+        c.aa_text(&SMALL, &time, end + 2,
+            8 + i32::from(MEDIUM.baseline) - i32::from(SMALL.baseline), palette::SOFT);
+    }
+    c.jp(&date, POWER_INFO_RIGHT - shinonome::text_width(&date) as i32, 26, palette::OFF_WHITE);
+    if let Some(w) = view.weather {
+        let y = if view.status.expanded { 43 } else { 41 };
+        let rain_x = POWER_INFO_RIGHT - rain_w;
+        let tx = rain_x - 6 - SMALL.text_width(&temperature);
+        let icon = icons::weather_icon(w.code, is_night(view.clock));
+        c.icon(icon, tx - icon.width() - 5, y);
+        c.aa_text(&SMALL, &temperature, tx, y + 1, palette::ACCENT);
+        c.pill(rain_x, y, rain_w, 13, palette::AQUA, 7);
+        c.icon_tinted(&icons::DROP, rain_x + 5, y + 2, palette::AQUA);
+        c.aa_text(&SMALL, &rain, rain_x + 13, y + 2, palette::AQUA);
+        if !view.status.expanded {
+            c.jp(w.condition, POWER_INFO_RIGHT - shinonome::text_width(w.condition) as i32, 56, palette::OFF_WHITE);
+        }
+    }
+    c.reset_clip();
+    draw_glass_band(c, view);
+}
+
+fn draw_power_trend(c: &mut Canvas, trend: &PowerTrend, height: i32) {
+    let (x, y, w, h) = (53, 34, POWER_PANEL_X + POWER_GRAPH_W - 10 - 53, height - 41);
+    c.set_clip(Clip::new(8, 34, POWER_GRAPH_W - 10, height - 31));
+    c.fill_rect(x, y + h - 1, w, 1, palette::FAINT);
+    c.blend_rect(x, y, w, 1, palette::WHITE, 5);
+    // The empty-state label occupies the middle; avoid a grid line through its glyphs.
+    if trend.has_data { c.blend_rect(x, y + h / 2, w, 1, palette::WHITE, 4); }
+    let upper = power_axis_label(trend.max);
+    let lower = power_axis_label(trend.min);
+    c.tiny(&upper, 10, y, palette::MUTED);
+    c.tiny(&lower, 10, y + h - 7, palette::MUTED);
+    let scale = (i64::from(trend.max) - i64::from(trend.min)).max(1);
+    let mut previous: Option<(i32, i32, bool)> = None;
+    for (i, &value) in trend.points.iter().enumerate() {
+        if value == power::MISSING { previous = None; continue; }
+        let px = x + i as i32 * (w - 1) / (power::TREND_POINTS as i32 - 1);
+        let py = y + h - 1 - ((i64::from(value) - i64::from(trend.min)) * i64::from(h - 1) / scale) as i32;
+        if let Some((ax, ay, complete)) = previous && complete && trend.complete[i] {
+            // Bounded step segments, with gaps preserved; no frame-time interpolation buffers.
+            let lo = ay.min(py);
+            c.fill_rect(ax, ay, (px - ax).max(1), 1, palette::AQUA);
+            c.fill_rect(px, lo, 1, (ay - py).abs() + 1, palette::AQUA);
+        }
+        c.put(px, py, palette::AQUA);
+        previous = Some((px, py, trend.complete[i]));
+    }
+    if !trend.has_data { c.tiny("collecting...", x + (w - 65) / 2, y + (h - 7) / 2, palette::MUTED); }
+    c.tiny(power::range_label(trend.minutes), x, y + h + 2, palette::SOFT);
+    c.tiny("now", x + w - 15, y + h + 2, palette::SOFT);
+    c.reset_clip();
+}
+
+/// Keep wide axis values inside the label gutter; k/M are prefixes for the graph's W scale.
+fn power_axis_label(deciwatts: i32) -> String<32> {
+    let magnitude = deciwatts.unsigned_abs();
+    let (scale, suffix) = if magnitude >= 10_000_000 { (1_000_000, "M") }
+        else if magnitude >= 100_000 { (1_000, "k") } else { (1, "") };
+    let mut text = power::watts(i64::from(deciwatts) * 100 / scale);
+    text.truncate(text.len() - 2); // Numeric ASCII followed by " W".
+    let _ = text.push_str(suffix);
+    text
+}
+
 // ============================================================
 // 共通部品
 // ============================================================
+
+/// Painted once before BACK is loaned; the front buffer then stays unchanged.
+pub fn draw_fetch_notice(c: &mut Canvas) {
+    c.reset_clip();
+    c.panel(250, 57, 146, 17, &Panel { tint: rgb(2, 6, 12), alpha: 30, edge: 8, radius: 3 });
+    c.jp("情報取得中...", 260, 58, rgb(255, 204, 128));
+}
 
 /// 大きな時計 `HH:MM` + 小さな `:SS`。戻り値は右端の x
 fn draw_big_clock(c: &mut Canvas, clock: Option<Clock>, x: i32, y: i32) -> i32 {
@@ -473,6 +623,19 @@ fn render_glass(c: &mut Canvas, view: &View) {
         }
     }
 
+    draw_glass_band(c, view);
+}
+
+fn rain_text(rain_pct: Option<u8>) -> String<8> {
+    let mut text = String::new();
+    match rain_pct {
+        Some(p) => { let _ = write!(text, "{}%", p); }
+        None => { let _ = text.push_str("--%"); }
+    }
+    text
+}
+
+fn draw_glass_band(c: &mut Canvas, view: &View) {
     // --- 下: 3 行の状態 (展開時) または 流れる文字の帯 + 小さな状態 ---
     if view.status.expanded {
         let y = GLASS_CARD_Y + GLASS_CARD_H + 3;
@@ -550,15 +713,7 @@ fn forecast_width(w: &WeatherView) -> i32 {
     text.clear();
     fmt_temp(&mut text, w.min);
     width += 7 + SMALL.text_width(&text) + 6;
-    text.clear();
-    match w.rain_pct {
-        Some(p) => {
-            let _ = write!(text, "{}%", p);
-        }
-        None => {
-            let _ = text.push_str("--%");
-        }
-    }
+    let text = rain_text(w.rain_pct);
     width + 5 + 5 + 3 + SMALL.text_width(&text) + 5
 }
 

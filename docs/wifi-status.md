@@ -44,14 +44,14 @@ MyPassword123
 - 行末の CR/LF だけを取り除きます。空行は読み飛ばします。先頭の BOM は無視します。
 - SD カードの認証情報は平文です。カードの取り扱いに注意してください。
 
-SD の配線は `sd_bmp_viewer` と同じ `DAT0/MISO=GP0`、`CS=GP26`、`CMD/MOSI=GP27`、`CLK=GP28` です。
+S18のSD配線は `sd_bmp_viewer` と同じ `DAT0/MISO=GP19`、`CS=GP26`、`CMD/MOSI=GP27`、`CLK=GP28` です。
 
 ## ハードウェア割り当て
 
 | 機能 | GPIO / リソース |
 |------|-----------------|
-| LCD RGB / NCLK / HSYNC / VSYNC | GP2〜GP22、PIO0 SM0/SM1、DMA CH0〜CH3 |
-| microSD (GPIO SPI) | GP0, GP26, GP27, GP28 |
+| LCD RGB / NCLK / HSYNC / VSYNC | GP7/GP19を除くGP2〜GP22、PIO0 SM0/SM1、DMA CH0〜CH3 |
+| microSD (GPIO SPI) | GP19, GP26, GP27, GP28 |
 | CYW43439 (Wi-Fi) | PWR=GP23, CS=GP25, DIO=GP24, CLK=GP29、PIO1 SM0、DMA CH4 |
 | USB (picotool reset interface) | USB |
 

@@ -41,17 +41,19 @@ PIO + DMA で駆動し、その表示を持ったファームウェアを **Wi-F
 
 | 機能 | GPIO | リソース |
 |---|---|---|
-| LCD B5..B0 / G5..G0 / R5..R0 | GP2〜GP7 / GP8〜GP13 / GP14〜GP19 | PIO0 SM0 (OUT 18 本) |
+| LCD B5..B1 / G5..G0 / R5..R1 (S18) | GP2〜GP6 / GP8〜GP13 / GP14〜GP18 | PIO0 SM0 (色16本、走査ワード18ビット) |
+| LCD B0 / R0 (S18) | 基板上でB5 (GP2) / R5 (GP14) に接続 | LCDはGP7 / GP19を所有しない |
 | LCD NCLK | GP20 | PIO0 SM0 (side-set) |
 | LCD HSYNC / VSYNC | GP21 / GP22 | PIO0 SM1 (SET 2 本) |
 | LCD 画素 / 同期データ転送 | — | DMA CH0〜CH3 |
-| microSD DAT0(MISO) / CS / CMD(MOSI) / CLK | GP0 / GP26 / GP27 / GP28 | GPIO ビットバング |
+| microSD DAT0(MISO) / CS / CMD(MOSI) / CLK (S18) | GP19 / GP26 / GP27 / GP28 | GPIO ビットバング |
+| I2C0 SDA / SCL、ボタン用 (S18) | GP0 / GP1、GP7 | LCD/SDとは独立 (操作機能は未追加) |
 | CYW43439 PWR / DIO / CS / CLK | GP23 / GP24 / GP25 / GP29 (基板内配線) | PIO1 SM0、DMA CH4 |
 | USB | — | picotool 用 reset interface (`picotool load -f`) |
 
 LCD のタイミング (H 合計 509 clk = 表示 400 + ブランキング 109、V 合計 113 行 = 表示 96 + 17、
 NCLK ≈ 3.45 MHz) は [datasheet-LTA042B010F.md](docs/datasheet-LTA042B010F.md) と `src/lcd/timing.rs` に、
-配線と電源回路は [hardware-connection.md](docs/hardware-connection.md)、事前検討は
+現行S18のJ1端子・Pico物理端子・電源の対応は [s18-wiring.md](docs/s18-wiring.md)、旧配線の検討は [hardware-connection.md](docs/hardware-connection.md)、事前検討は
 [feasibility-report.md](docs/feasibility-report.md) にあります。
 
 ## リポジトリ構成
@@ -100,8 +102,14 @@ docs/               設計・手順・実機で得た知見 (下記リンク)
 | `ota_selftest` | Wi-Fi 無しで A/B・TBYB を確認する診断 bin。起動区画・版数・TBYB 状態を表示して `explicit_buy` ([ota-setup.md](docs/ota-setup.md)) |
 | `ota_selftest_min` | 実機二分探索用の最小表示 bin |
 | `sd_bmp_viewer` | SD の `IMAGE.BMP` / `IMAGE2.BMP` を 10 秒ずつ表示 ([sd-bmp-viewer.md](docs/sd-bmp-viewer.md)) |
+| `rgb444_compare` | S18では `--features lcd-rgb565-pins` の16本出力テストを使用。`--features lcd-test-frames` の8画面RGB666/RGB444比較は旧18本配線専用。各モードのデータ生成・配線・検証記録は [rgb444-test.md](docs/rgb444-test.md) |
 | `layer0_gpio_test` 〜 `layer7_*` | LCD 駆動を段階的に作った検証用 bin (GPIO → PIO クロック → 同期 → 単色 → DMA → 全フレーム DMA)。 [layer7-fullframe-dma.md](docs/layer7-fullframe-dma.md) |
 | `pico2w-300yen-lcd` | `src/main.rs` (初期の GPIO 動作確認) |
+
+v0.7.3はS18のLCDとSD配線に対応します (`ticker` / `wifi_ota` / `wifi_status` /
+`sd_bmp_viewer` / `ota_selftest`、追加feature不要)。v0.7.2のLCD対応に加えて、SDのDAT0をGP19へ移し、
+LCD初期化がSD入力を変更しないようにしています。初期の `layer*` / `src/main.rs` / `ota_selftest_min` は
+旧配線の検証資料として維持しており、S18の通常ファームウェアには使用しません。
 
 ## OTA の仕組み
 

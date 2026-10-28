@@ -15,6 +15,27 @@ use crate::ui::{HEIGHT, PIXELS, WIDTH, background, slide};
 /// 画面 1 枚 (RGB565)
 pub type Frame = Vec<u16>;
 
+/// Exact fixed pixels used by the RAM-only diagnostic.
+pub fn render_lcd_gray(out: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    for (name, phase_reset) in [("gray-a", false), ("gray-b", true)] {
+        let mut pixels = vec![0; PIXELS];
+        crate::ui::lcd_gray::render(&mut pixels, phase_reset);
+        for scale in [1usize, 3] {
+            let mut rgb = Vec::with_capacity(PIXELS * scale * scale * 3);
+            for y in 0..HEIGHT * scale {
+                for x in 0..WIDTH * scale {
+                    let (r, g, b) = color::to_888(pixels[(y / scale) * WIDTH + x / scale]);
+                    rgb.extend_from_slice(&[r, g, b]);
+                }
+            }
+            let suffix = if scale == 1 { ".png" } else { "@3x.png" };
+            write_png(&out.join(format!("{name}{suffix}")), (WIDTH * scale) as u32, (HEIGHT * scale) as u32, &rgb)?;
+        }
+    }
+    Ok(())
+}
+
 /// BMP の読み込み。ファームウェアと同じく 512 バイトずつ `push` する (分割の境界の確認を兼ねる)。
 /// `rows_limit` 行 (ファイルの並び順) で止めると、読み込み途中の背景になる
 pub struct BmpLoader {
@@ -109,9 +130,25 @@ pub fn render_frame(sc: &Scenario, bg: &[u16], bg_level: u8, layout: Layout, ext
     let mut px = vec![0u16; PIXELS];
     let mut canvas = Canvas::new(&mut px);
     let text = sc.scroll_text();
-    let view = sc.view(extra_secs, scroll_x, &text);
+    let (extra_secs, scroll_x) = if sc.news_fetching { (0, sc.start_scroll_x(&text)) } else { (extra_secs, scroll_x) };
+    let mut view = sc.view(extra_secs, scroll_x, &text);
+    let mut history = crate::power::PowerHistory::new();
+    let mut trend = crate::power::PowerTrend::new();
+    for sample in &sc.power_history { history.record(sample.at_secs, sample.milliwatts); }
+    history.plot(sc.power_now_secs + u64::from(extra_secs), sc.power_minutes, &mut trend);
+    view.power_trend = Some(&trend);
     screen::render(&mut canvas, bg, bg_level, &view, layout);
-    px
+    if sc.news_fetching { screen::draw_fetch_notice(&mut canvas); }
+    if sc.rotate == 180 {
+        let mut rotated = vec![0u16; PIXELS];
+        for y in 0..HEIGHT {
+            let row = crate::ui::rotation::source_row(y, HEIGHT, true);
+            crate::ui::rotation::copy_pixels(&px[row * WIDTH..(row + 1) * WIDTH], &mut rotated[y * WIDTH..(y + 1) * WIDTH], true, core::convert::identity);
+        }
+        rotated
+    } else {
+        px
+    }
 }
 
 /// RGB565 → LCD が表示する RGB888 (拡大率 `scale`、最近傍)
@@ -168,7 +205,7 @@ fn write_animation(sc: &Scenario, base: &Path, mut bg: Frame, path: &Path) -> Re
     let frames = a.duration_ms / frame_ms;
     let text = sc.scroll_text();
     let (_, scroll_w) = layout.scroll_area(sc.status.expanded);
-    let mut next = match &sc.next_background {
+    let mut next = match sc.next_background.as_ref().filter(|_| !sc.news_fetching) {
         Some(p) => Some(BmpLoader::open(&resolve(base, p))?),
         None => None,
     };

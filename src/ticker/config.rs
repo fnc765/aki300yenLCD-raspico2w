@@ -6,16 +6,21 @@
 //! lon=139.7671
 //! tz=+9            # UTC からの時差 (時間。+9 / 9 / -5.5 / +05:30 の形も可)
 //! place=東京        # 天気の行の先頭に出す地名 (UTF-8、東雲フォントにある文字)
+//! news=1          # VRChat / 電子工作 / AI / アイマス / FF14 のニュース (既定 1)。0 なら message_url
+//! news_topics=VRChat|電子工作|AI|アイマス|FF14  # 任意の検索語を最大5件、各80バイト。空で既定に戻る
 //! message_url=https://raw.githubusercontent.com/<owner>/<repo>/main/ticker/message.txt
 //! scroll=1         # スクロール速度 (px / フレーム、1〜8)
 //! slide=30         # 写真の切り替え間隔 (秒、0 で切り替えない。5〜3600)          (v0.4.0〜)
 //! images=A.BMP,B.BMP  # 背景に使う BMP (SD のルート、8.3 形式、最大 16)。無ければルートの *.BMP 全部
 //! layout=glass     # 画面構成 glass / dock / classic (docs/ticker.md「画面」)
+//! rotate=0         # 画面全体の向き: 0 = 通常 / 180 = デバイスを逆さに置く
+//! power_display=normal  # 電力表示 normal / large / graph (大きく＋グラフ)
+//! power_minutes=5   # グラフ期間 (分): 1 / 5 / 30 / 60 / 360 / 1440
 //! status=auto      # 状態 3 行の表示 auto (必要なときだけ) / full (常に) / compact (常に 1 行)
 //! sdfast=1         # 写真を読むときの SD の速さ 1 = 速い (読み誤りがあれば自動で 0 に戻す) / 0 = 起動時と同じ低速
 //! debug_crash=ota  # 試験用 (0.4.2〜): boot / ota / slideshow の場所でわざと panic する。既定は無し
 //! message=こんにちは  # 流れる文字をこの端末で決める (0.5.0〜)。行末までそのまま (# もコメントにしない)。
-//!                     # 空、または行が無ければ message_url から取得する
+//!                     # 空、または行が無ければ news=1 はニュース、news=0 は message_url から取得する
 //! show_settings=1  # 流れる文字に設定ページの URL とアクセスコードを入れる (0.5.1〜、既定 1)。0 で入れない
 //! ```
 //!
@@ -26,6 +31,8 @@
 //! TBYB の buy 待ち (OTA で届いたばかりの版) と回復モードでは無視する (回復モードは ticker.txt を読まない)。
 
 use heapless::String;
+use super::power::{PowerDisplay, HISTORY_RANGES};
+use super::news::{Topics, DEFAULT_TOPICS, TOPICS_TEXT_MAX};
 
 /// 地名の最大長 (バイト)
 pub const PLACE_MAX: usize = 32;
@@ -93,6 +100,10 @@ pub struct TickerConfig {
     /// `images=` の値 (カンマ区切り、空ならルートの *.BMP)
     pub images: String<IMAGES_MAX>,
     pub layout: LayoutName,
+    /// 文字・背景を含む画面全体を 180 度回転する (`rotate=180`)。
+    pub rotate_180: bool,
+    pub power_display: PowerDisplay,
+    pub power_minutes: u16,
     pub status: StatusMode,
     /// 写真の読み込みで SD を速く読むか
     pub sd_fast: bool,
@@ -102,6 +113,9 @@ pub struct TickerConfig {
     pub local_message: bool,
     /// 流れる文字に設定ページの URL とアクセスコードを入れる (`show_settings=`、0.5.1〜、既定 true)
     pub show_settings: bool,
+    /// Pico-only RSS news; message= still takes precedence. news=0 uses message_url.
+    pub news: bool,
+    pub news_topics: String<TOPICS_TEXT_MAX>,
 }
 
 impl Default for TickerConfig {
@@ -121,11 +135,16 @@ impl Default for TickerConfig {
             slide_secs: DEFAULT_SLIDE_SECS,
             images: String::new(),
             layout: LayoutName::Glass,
+            rotate_180: false,
+            power_display: PowerDisplay::Normal,
+            power_minutes: 5,
             status: StatusMode::Auto,
             sd_fast: true,
             debug_crash: DebugCrash::None,
             local_message: false,
             show_settings: true,
+            news: true,
+            news_topics: String::try_from(DEFAULT_TOPICS).unwrap(),
         }
     }
 }
@@ -155,6 +174,24 @@ impl TickerConfig {
                 let text = raw_value.trim();
                 config.local_message = !text.is_empty() && text.len() <= MESSAGE_MAX;
                 text.len() <= MESSAGE_MAX
+            } else if key.eq_ignore_ascii_case("news") {
+                match value {
+                    "0" => { config.news = false; true }
+                    "1" => { config.news = true; true }
+                    _ => false,
+                }
+            } else if key.eq_ignore_ascii_case("news_topics") {
+                // Search terms may contain #; it is part of the term, just as in message=.
+                let text = raw_value.trim();
+                if text.is_empty() {
+                    config.news_topics.clear();
+                    let _ = config.news_topics.push_str(DEFAULT_TOPICS);
+                    true
+                } else if Topics::parse(text).is_some() {
+                    config.news_topics.clear();
+                    let _ = config.news_topics.push_str(text);
+                    true
+                } else { false }
             } else if key.eq_ignore_ascii_case("lat") {
                 parse_f32(value).filter(|v| (-90.0..=90.0).contains(v)).map(|v| config.lat = v).is_some()
             } else if key.eq_ignore_ascii_case("lon") {
@@ -199,6 +236,17 @@ impl TickerConfig {
                     None
                 };
                 layout.map(|l| config.layout = l).is_some()
+            } else if key.eq_ignore_ascii_case("rotate") {
+                match value {
+                    "0" => { config.rotate_180 = false; true }
+                    "180" => { config.rotate_180 = true; true }
+                    _ => false,
+                }
+            } else if key.eq_ignore_ascii_case("power_display") {
+                PowerDisplay::parse(value).map(|v| config.power_display = v).is_some()
+            } else if key.eq_ignore_ascii_case("power_minutes") {
+                value.parse::<u16>().ok().filter(|v| HISTORY_RANGES.contains(v))
+                    .map(|v| config.power_minutes = v).is_some()
             } else if key.eq_ignore_ascii_case("status") {
                 let mode = if value.eq_ignore_ascii_case("auto") {
                     Some(StatusMode::Auto)
@@ -323,12 +371,15 @@ pub fn message_text(bytes: &[u8]) -> Option<&str> {
 
 /// 設定ページが送った 1 つの値が `ticker.txt` の規則で正しいか (0.5.0〜)。`key=value` の 1 行として
 /// [`TickerConfig::parse`] に読ませ、受け付けられたら正しい (規則を 2 か所に書かない)。
-/// 改行と、`message` 以外の `#` (コメントの始まりとして値が切れてしまう) は受け付けない。
+/// 改行と、`message` / `news_topics` 以外の `#` は受け付けない。
 pub fn valid_value(key: &str, value: &str) -> bool {
     if value.contains(['\n', '\r']) || key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return false;
     }
     let is_message = key.eq_ignore_ascii_case("message");
+    if key.eq_ignore_ascii_case("news_topics") {
+        return value.trim().is_empty() || Topics::parse(value.trim()).is_some();
+    }
     if !is_message && value.contains('#') {
         return false;
     }

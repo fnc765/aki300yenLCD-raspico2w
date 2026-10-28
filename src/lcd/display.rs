@@ -256,6 +256,15 @@ impl BackBuffer {
     pub fn clear(&mut self, color: u16) {
         self.data.fill(color);
     }
+
+    /// Loan CPU drawing memory while its owner holds the display mutex.
+    /// DMA continues reading the separate FRONT and scan tables.
+    /// Redraw the entire back buffer before the next present after this loan.
+    pub fn scratch_bytes(&mut self) -> &mut [u8] {
+        // Safety: u16 has no invalid bit patterns or padding; the exclusive
+        // borrow prevents access to data until this byte slice is released.
+        unsafe { core::slice::from_raw_parts_mut(self.data.as_mut_ptr().cast(), BACK_SIZE * 2) }
+    }
 }
 
 impl Default for BackBuffer {
@@ -373,7 +382,7 @@ fn scan_word(c: u16) -> u32 {
 // ペリフェラル一式
 // ============================================================
 
-/// LCD に使うペリフェラル (GP2〜GP22、PIO0、DMA CH0〜CH3)
+/// LCD専用ペリフェラル。S18のSD用GP19・ボタン用GP7は含めない。
 pub struct DisplayPins {
     pub pio0: Peri<'static, PIO0>,
     pub pin2: Peri<'static, PIN_2>,
@@ -381,7 +390,6 @@ pub struct DisplayPins {
     pub pin4: Peri<'static, PIN_4>,
     pub pin5: Peri<'static, PIN_5>,
     pub pin6: Peri<'static, PIN_6>,
-    pub pin7: Peri<'static, PIN_7>,
     pub pin8: Peri<'static, PIN_8>,
     pub pin9: Peri<'static, PIN_9>,
     pub pin10: Peri<'static, PIN_10>,
@@ -393,7 +401,6 @@ pub struct DisplayPins {
     pub pin16: Peri<'static, PIN_16>,
     pub pin17: Peri<'static, PIN_17>,
     pub pin18: Peri<'static, PIN_18>,
-    pub pin19: Peri<'static, PIN_19>,
     pub pin20: Peri<'static, PIN_20>,
     pub pin21: Peri<'static, PIN_21>,
     pub pin22: Peri<'static, PIN_22>,
@@ -441,11 +448,18 @@ impl Handler<DMA_IRQ_1> for FrameIrqHandler {
 pub struct Display {
     /// `start()` でペリフェラルを消費するまで保持する
     pins: Option<DisplayPins>,
+    rotate_180: bool,
 }
 
 impl Display {
     pub fn new(pins: DisplayPins) -> Self {
-        Self { pins: Some(pins) }
+        Self { pins: Some(pins), rotate_180: false }
+    }
+
+    /// デバイスを逆さに置くとき、文字と背景を含む出力全体を 180 度回転する。
+    /// 次の `start` / `present` から反映する。走査の順序と DMA の設定は変えない。
+    pub fn set_rotate_180(&mut self, rotate_180: bool) {
+        self.rotate_180 = rotate_180;
     }
 
     /// 走査を開始済みか
@@ -465,6 +479,35 @@ impl Display {
         FRAME_COUNT.load(Ordering::Acquire)
     }
 
+    /// Caller owns the display; no other present may run during this diagnostic.
+    pub fn front_fingerprint(&self) -> u32 {
+        // Safety: the unique display owner prevents CPU writes; DMA only reads.
+        let front = unsafe { &*addr_of!(FRONT) };
+        front.iter().fold(0x811c9dc5u32, |h, word| (h ^ word).wrapping_mul(0x01000193))
+    }
+
+    /// Check the pixels actually handed to DMA against the logical drawing buffer.
+    /// Call after present, before lending BACK. The Display borrow excludes writers.
+    pub fn front_matches_back(&self) -> bool {
+        // Safety: only this exclusively borrowed Display can write these buffers;
+        // DMA reads FRONT without modifying it.
+        let back = unsafe { &*core::ptr::addr_of!(BACK) };
+        let front = unsafe { &*core::ptr::addr_of!(FRONT) };
+        for y in 0..BACK_HEIGHT {
+            let row = back.row(crate::ui::rotation::source_row(y, BACK_HEIGHT, self.rotate_180));
+            for (x, &word) in front[y * BACK_WIDTH..(y + 1) * BACK_WIDTH].iter().enumerate() {
+                let src_x = if self.rotate_180 { BACK_WIDTH - 1 - x } else { x };
+                if word != scan_word(row[src_x]) { return false; }
+            }
+        }
+        true
+    }
+
+    pub fn scan_error_bits() -> u32 {
+        // CTRL_TRIG: AHB_ERROR / READ_ERROR / WRITE_ERROR, read-only diagnostics.
+        (0..4).fold(0, |bits, ch| bits | (pac::DMA.ch(ch).ctrl_trig().read().0 & 0xe0000000))
+    }
+
     /// 走査中の現在ライン (DMA は FIFO 8 ワード分だけ先行)
     pub fn current_line() -> usize {
         let table = addr_of!(SCAN_TABLE) as usize;
@@ -475,6 +518,8 @@ impl Display {
 
     /// バックバッファをフロントへ写してから LCD 走査を開始する。
     ///
+    /// S18: B0=B5 (GP2), R0=R5 (GP14). Never claim or configure GP7/GP19;
+    /// GP19 belongs to the SD input and GP7 is reserved for the board's button.
     /// 2 回目以降の呼び出しは何もしない。
     pub fn start(
         &mut self,
@@ -484,8 +529,36 @@ impl Display {
             return;
         };
         // DMA 未起動なのでフロントへの同期コピーは安全。
-        copy_back_to_front();
-        start_scanout(pins, irqs);
+        copy_back_to_front(self.rotate_180);
+        start_scanout(pins, irqs, None, false);
+    }
+
+    /// One initial full-frame copy, then autonomous fixed-frame scanout.
+    /// The RAM-only diagnostic optionally resets both divider phases at enable.
+    /// This is an A/B experiment, not a claim of validated LCD signal timing.
+    #[cfg(feature = "lcd-flicker-ram")]
+    pub fn start_gray_test(
+        &mut self,
+        irqs: impl Binding<PIO0_IRQ_0, InterruptHandler<PIO0>> + Binding<DMA_IRQ_1, FrameIrqHandler>,
+        phase_reset: bool,
+    ) {
+        let pins = self.pins.take().expect("gray diagnostic must start once");
+        copy_back_to_front(self.rotate_180);
+        start_scanout(pins, irqs, None, phase_reset);
+    }
+
+    /// Raw RGB666 comparison on the original 18-wire carrier, never on S18.
+    /// S18 replicates R/B bit 5 physically and cannot display arbitrary RGB666.
+    #[cfg(feature = "lcd-test-frames")]
+    pub fn start_rgb666_test(
+        &mut self,
+        irqs: impl Binding<PIO0_IRQ_0, InterruptHandler<PIO0>> + Binding<DMA_IRQ_1, FrameIrqHandler>,
+        pin7: Peri<'static, PIN_7>,
+        pin19: Peri<'static, PIN_19>,
+    ) {
+        let pins = self.pins.take().expect("start_rgb666_test must be called before start");
+        copy_back_to_front(self.rotate_180);
+        start_scanout(pins, irqs, Some((pin7, pin19)), false);
     }
 
     /// バックバッファの内容を次の垂直ブランキングでフロントへ反映する。
@@ -493,7 +566,7 @@ impl Display {
     /// 走査開始前なら即時コピーする。
     pub async fn present(&mut self) {
         if !self.is_running() {
-            copy_back_to_front();
+            copy_back_to_front(self.rotate_180);
             return;
         }
         let mut misses = 0;
@@ -504,11 +577,45 @@ impl Display {
                 if misses >= PRESENT_MAX_MISSES {
                     defmt::warn!("present: missed vblank {} times, copying mid-frame", misses);
                 }
-                copy_back_to_front();
+                copy_back_to_front(self.rotate_180);
                 return;
             }
             misses += 1;
         }
+    }
+
+    /// USB-only diagnostic frames, already packed by `scripts/make-rgb444-test.py`.
+    ///
+    /// Bypass RGB565 expansion: otherwise R0/B0 would be reintroduced by bit
+    /// replication and a grounded-low-bit RGB444 test would be inaccurate.
+    /// The source may be in flash; only the copied SRAM pixels are read by DMA.
+    #[cfg(feature = "lcd-test-frames")]
+    pub async fn present_test_scan_words(&mut self, pixels: &[u8; BACK_SIZE * 4]) {
+        assert!(
+            self.is_running(),
+            "start the scan before presenting test data"
+        );
+        let mut misses = 0;
+        loop {
+            wait_frame_start().await;
+            if Self::current_line() < PRESENT_DEADLINE_LINE || misses >= PRESENT_MAX_MISSES {
+                break;
+            }
+            misses += 1;
+        }
+        // Safety: same exclusive Display ownership and vblank copy window as
+        // copy_back_to_front(). No additional framebuffer or DMA restart.
+        let front = unsafe { &mut *addr_of_mut!(FRONT) };
+        let borders = unsafe { &mut *addr_of_mut!(BORDERS) };
+        for y in 0..BACK_HEIGHT {
+            let src = &pixels[y * BACK_WIDTH * 4..(y + 1) * BACK_WIDTH * 4];
+            let dst = &mut front[y * BACK_WIDTH..(y + 1) * BACK_WIDTH];
+            for (d, c) in dst.iter_mut().zip(src.chunks_exact(4)) {
+                *d = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            }
+            borders[y] = [dst[0], dst[BACK_WIDTH - 1]];
+        }
+        compiler_fence(Ordering::SeqCst);
     }
 }
 
@@ -538,19 +645,17 @@ async fn wait_frame_start() {
 /// RGB565 → 走査ワードの変換は 2 つの 256 語の表の OR (1 画素 ≈ 7 サイクル、1 行 ≈ 20〜25 µs @150 MHz)。
 /// 走査は 1 行 ≈ 147 µs なので、ブランキング中に始めれば v0.3 までの単純コピー (≈5 µs/行) と同じく
 /// 走査に追い越されない (全 96 行 ≈ 2.4 ms、ブランキング 16 行 ≈ 2.4 ms のうち先頭 12 行以内に開始)。
-fn copy_back_to_front() {
+fn copy_back_to_front(rotate_180: bool) {
     // Safety: BACK は Display の &mut self 経由でしか書かれず、この関数も
     // Display の &mut self からしか呼ばれない。FRONT を書くのはここだけで、
-    // DMA は読み出しのみ。
+    // DMA は読み出しのみ (診断 feature では present_test_scan_words も同じ所有権で書く)。
     let back = unsafe { &*addr_of!(BACK) };
     let front = unsafe { &mut *addr_of_mut!(FRONT) };
     let borders = unsafe { &mut *addr_of_mut!(BORDERS) };
     for y in 0..BACK_HEIGHT {
-        let src = back.row(y);
+        let src = back.row(crate::ui::rotation::source_row(y, BACK_HEIGHT, rotate_180));
         let dst = &mut front[y * BACK_WIDTH..(y + 1) * BACK_WIDTH];
-        for (d, &c) in dst.iter_mut().zip(src) {
-            *d = scan_word(c);
-        }
+        crate::ui::rotation::copy_pixels(src, dst, rotate_180, scan_word);
         borders[y] = [dst[0], dst[BACK_WIDTH - 1]];
     }
     compiler_fence(Ordering::SeqCst);
@@ -560,6 +665,8 @@ fn copy_back_to_front() {
 fn start_scanout(
     pins: DisplayPins,
     irqs: impl Binding<PIO0_IRQ_0, InterruptHandler<PIO0>> + Binding<DMA_IRQ_1, FrameIrqHandler>,
+    legacy_rgb_pins: Option<(Peri<'static, PIN_7>, Peri<'static, PIN_19>)>,
+    phase_reset: bool,
 ) {
     // DMA CH0〜CH3 の所有権は PAC 直接操作のため embassy API では使わない。
     // Peri を drop しても他のコードから取得できないので、ここで消費して構わない。
@@ -615,7 +722,6 @@ fn start_scanout(
     let pin4 = common.make_pio_pin(pins.pin4);
     let pin5 = common.make_pio_pin(pins.pin5);
     let pin6 = common.make_pio_pin(pins.pin6);
-    let pin7 = common.make_pio_pin(pins.pin7);
     let pin8 = common.make_pio_pin(pins.pin8);
     let pin9 = common.make_pio_pin(pins.pin9);
     let pin10 = common.make_pio_pin(pins.pin10);
@@ -627,7 +733,11 @@ fn start_scanout(
     let pin16 = common.make_pio_pin(pins.pin16);
     let pin17 = common.make_pio_pin(pins.pin17);
     let pin18 = common.make_pio_pin(pins.pin18);
-    let pin19 = common.make_pio_pin(pins.pin19);
+    // Only the explicit legacy RGB666 diagnostic can supply these tokens.
+    // Production LCD callers cannot take GP19 away from the SD bus.
+    let low_pins = legacy_rgb_pins.map(|(pin7, pin19)| {
+        (common.make_pio_pin(pin7), common.make_pio_pin(pin19))
+    });
     let nclk_pin = common.make_pio_pin(pins.pin20);
     let hsync_pin = common.make_pio_pin(pins.pin21);
     let vsync_pin = common.make_pio_pin(pins.pin22);
@@ -635,22 +745,36 @@ fn start_scanout(
     sm0.set_pin_dirs(
         Direction::Out,
         &[
-            &pin2, &pin3, &pin4, &pin5, &pin6, &pin7, &pin8, &pin9, &pin10, &pin11, &pin12, &pin13,
-            &pin14, &pin15, &pin16, &pin17, &pin18, &pin19, &nclk_pin,
+            &pin2, &pin3, &pin4, &pin5, &pin6, &pin8, &pin9, &pin10, &pin11, &pin12, &pin13,
+            &pin14, &pin15, &pin16, &pin17, &pin18, &nclk_pin,
         ],
     );
+    if let Some((pin7, pin19)) = &low_pins {
+        sm0.set_pin_dirs(Direction::Out, &[pin7, pin19]);
+    }
     sm1.set_pin_dirs(Direction::Out, &[&hsync_pin, &vsync_pin]);
 
     let loaded_pixel = common.load_program(&prg_pixel.program);
     let mut cfg0 = Config::default();
     cfg0.use_program(&loaded_pixel, &[&nclk_pin]);
-    cfg0.set_out_pins(&[
-        &pin2, &pin3, &pin4, &pin5, &pin6, &pin7, &pin8, &pin9, &pin10, &pin11, &pin12, &pin13,
-        &pin14, &pin15, &pin16, &pin17, &pin18, &pin19,
-    ]);
+    if let Some((pin7, pin19)) = &low_pins {
+        cfg0.set_out_pins(&[
+            &pin2, &pin3, &pin4, &pin5, &pin6, pin7, &pin8, &pin9, &pin10, &pin11, &pin12, &pin13,
+            &pin14, &pin15, &pin16, &pin17, &pin18, pin19,
+        ]);
+    } else {
+        // Keep the existing 18-bit word layout/timing, but omit the two pads.
+        // Safety: every driven pin in GP2..GP19 is owned by this PIO. GP7 and
+        // GP19 retain their non-PIO mux and input direction; OUT cannot drive
+        // these pads. Their Peri tokens belong to separate SIO consumers.
+        let mut pin_config = cfg0.get_pins();
+        pin_config.out_base = crate::pins::RGB_BASE_PIN;
+        pin_config.out_count = crate::pins::RGB_PIO_PIN_COUNT;
+        unsafe { cfg0.set_pins(pin_config) };
+    }
     cfg0.shift_out = ShiftConfig {
         auto_fill: true,
-        threshold: 18,
+        threshold: crate::pins::RGB_PIO_PIN_COUNT,
         direction: ShiftDirection::Right,
     };
     cfg0.clock_divider =
@@ -668,6 +792,10 @@ fn start_scanout(
     sm1.set_config(&cfg1);
 
     common.apply_sm_batch(|batch| {
+        if phase_reset {
+            batch.restart(sm0);
+            batch.restart(sm1);
+        }
         batch.set_enable(sm0, true);
         batch.set_enable(sm1, true);
     });

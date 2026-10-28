@@ -1,7 +1,7 @@
 //! SD カードの IMAGE.BMP と IMAGE2.BMP を交互に表示する。
 //!
 //! SD は基板配線に合わせた GPIO SPI（CS=GP26, CMD=GP27, CLK=GP28,
-//! DAT0=GP0）。FAT ボリュームのルートにある非圧縮 24-bit BMP を読む。
+//! DAT0=GP19、S18配線）。FAT ボリュームのルートにある非圧縮 24-bit BMP を読む。
 //! 次の BMP を `lcd::display` のバックバッファ (表示領域 400×96 のみ) へ先読みし、
 //! 走査を続けたまま垂直ブランキングで切り替える (`Display::present`)。
 
@@ -65,7 +65,7 @@ struct BitBangSd {
 
 impl BitBangSd {
     fn new(
-        miso: Peri<'static, PIN_0>,
+        miso: Peri<'static, PIN_19>,
         cs: Peri<'static, PIN_26>,
         mosi: Peri<'static, PIN_27>,
         clk: Peri<'static, PIN_28>,
@@ -255,7 +255,7 @@ type SdFile<'a> = File<'a, ReadOnlyVolumeDevice, FixedTime, 4, 4, 1>;
 type SdVolumeManager = VolumeManager<ReadOnlyVolumeDevice, FixedTime>;
 
 fn init_sd(
-    miso: Peri<'static, PIN_0>,
+    miso: Peri<'static, PIN_19>,
     cs: Peri<'static, PIN_26>,
     mosi: Peri<'static, PIN_27>,
     clk: Peri<'static, PIN_28>,
@@ -400,7 +400,7 @@ async fn draw_bmp(
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
-    let volume_mgr = init_sd(p.PIN_0, p.PIN_26, p.PIN_27, p.PIN_28);
+    let volume_mgr = init_sd(p.PIN_19, p.PIN_26, p.PIN_27, p.PIN_28);
 
     let mut display = Display::new(DisplayPins {
         pio0: p.PIO0,
@@ -409,7 +409,6 @@ async fn main(spawner: Spawner) {
         pin4: p.PIN_4,
         pin5: p.PIN_5,
         pin6: p.PIN_6,
-        pin7: p.PIN_7,
         pin8: p.PIN_8,
         pin9: p.PIN_9,
         pin10: p.PIN_10,
@@ -421,7 +420,6 @@ async fn main(spawner: Spawner) {
         pin16: p.PIN_16,
         pin17: p.PIN_17,
         pin18: p.PIN_18,
-        pin19: p.PIN_19,
         pin20: p.PIN_20,
         pin21: p.PIN_21,
         pin22: p.PIN_22,

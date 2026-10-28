@@ -35,10 +35,10 @@ python convert_image_to_bmp.py VRChat_2026-05-07_01-56-51.698_3840x2160.png IMAG
 
 生成した2つの BMP を SD カードのルートにコピーしてください。
 
-基板の SD 配線は `DAT0/MISO=GP0`、`CS=GP26`、`CMD/MOSI=GP27`、
-`CLK=GP28` です。LCD は GP2～GP22 を使用します。この組み合わせは
+S18基板の SD 配線は `DAT0/MISO=GP19`、`CS=GP26`、`CMD/MOSI=GP27`、
+`CLK=GP28` です。LCD は GP7/GP19 を除くGP2～GP22を使用します。この組み合わせは
 ハードウェア SPI のピン割り当てではないため、サンプルは GPIO で SPI を生成します。
-GP0 はこのサンプルでは SD 用で、UART TX には使えません。
+GP0/GP1はS18のI2C用です。旧基板のGP0入力とは異なるため、v0.7.3以降のS18対応版を使用してください。
 
 ## ビルド
 

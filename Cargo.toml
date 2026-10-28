@@ -1,7 +1,7 @@
 [package]
 edition = "2024"
 name = "pico2w-300yen-lcd"
-version = "0.6.1"
+version = "1.0.0"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
@@ -79,6 +79,13 @@ miniz_oxide = "0.8"
 
 [features]
 default = []
+# USB-only LCD comparison: accepts precomputed RGB666 scan words without RGB565 conversion.
+lcd-test-frames = []
+# Local diagnostic: detach GP7/B0 and GP19/R0 from LCD PIO output.
+lcd-rgb565-pins = ["lcd-test-frames"]
+# RAM-only fixed-gray LCD comparison; never used by a normal ticker build.
+lcd-flicker-ram = []
+lcd-flicker-phase-reset = ["lcd-flicker-ram"]
 # IMAGE_DEF に TBYB (Try Before You Buy) フラグを立てる。OTA で書き込む
 # イメージ用。FLASH_UPDATE 起動でのみ選ばれ、explicit_buy するまで確定しない。
 tbyb = []
@@ -161,3 +168,13 @@ path = "src/bin/ota_selftest_min.rs"
 [[bin]]
 name = "ticker"
 path = "src/bin/ticker.rs"
+
+[[bin]]
+name = "rgb444_compare"
+path = "src/bin/rgb444_compare.rs"
+required-features = ["lcd-test-frames"]
+
+[[bin]]
+name = "lcd_gray_test"
+path = "src/bin/lcd_gray_test.rs"
+required-features = ["lcd-flicker-ram"]

@@ -1,7 +1,7 @@
 //! Wi-Fi ステータス表示: SD カードの `wifi.txt` で Wi-Fi に接続し、
 //! 周辺 AP の RSSI を 400×96 LCD に棒グラフで表示する。
 //!
-//! - SD (GPIO SPI: CS=GP26, CMD=GP27, CLK=GP28, DAT0=GP0) のルートにある
+//! - SD (S18 GPIO SPI: CS=GP26, CMD=GP27, CLK=GP28, DAT0=GP19) のルートにある
 //!   `WIFI.TXT` (1 行目 SSID、2 行目パスワード) を読む。
 //! - CYW43439 (PWR=GP23, CS=GP25, DIO=GP24, CLK=GP29) を PIO1 SM0 + DMA CH4 で
 //!   駆動し、embassy-net の DHCP で IP を取得する (立ち上げは `wifi::start`、`wifi_ota` と共用)。
@@ -177,7 +177,7 @@ async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
 
     // --- SD カードから wifi.txt を読む (GPIO SPI は同期処理なので走査開始前に済ませる) ---
-    let credentials = match init_sd(p.PIN_0, p.PIN_26, p.PIN_27, p.PIN_28) {
+    let credentials = match init_sd(p.PIN_19, p.PIN_26, p.PIN_27, p.PIN_28) {
         Ok(volume_mgr) => read_credentials(&volume_mgr),
         Err(message) => Err(message),
     };
@@ -194,7 +194,6 @@ async fn main(spawner: Spawner) {
         pin4: p.PIN_4,
         pin5: p.PIN_5,
         pin6: p.PIN_6,
-        pin7: p.PIN_7,
         pin8: p.PIN_8,
         pin9: p.PIN_9,
         pin10: p.PIN_10,
@@ -206,7 +205,6 @@ async fn main(spawner: Spawner) {
         pin16: p.PIN_16,
         pin17: p.PIN_17,
         pin18: p.PIN_18,
-        pin19: p.PIN_19,
         pin20: p.PIN_20,
         pin21: p.PIN_21,
         pin22: p.PIN_22,

@@ -12,6 +12,12 @@ fn main() {
     println!("cargo:rustc-link-search={}", out.display());
     println!("cargo:rerun-if-changed=memory.x");
 
+    // link.x may include the repository's memory.x from the working directory.
+    // Select its RAM layout with a linker symbol rather than search-path order.
+    if env::var_os("CARGO_FEATURE_LCD_FLICKER_RAM").is_some() {
+        println!("cargo:rustc-link-arg-bins=--defsym=__lcd_test_ram=1");
+    }
+
     println!("cargo:rustc-link-arg-bins=--nmagic");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
     println!("cargo:rustc-link-arg-bins=-Tdefmt.x");

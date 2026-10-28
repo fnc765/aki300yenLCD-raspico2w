@@ -71,8 +71,10 @@ use embassy_rp::usb::{Driver as UsbDriver, InterruptHandler as UsbInterruptHandl
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::ThreadModeRawMutex;
 use embassy_sync::signal::Signal;
+use embassy_sync::mutex::Mutex as AsyncMutex;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embassy_usb::UsbDevice;
+use embassy_usb_logger::ReceiverHandler;
 use embassy_net::Stack;
 use heapless::String;
 use embassy_rp::Peri;
@@ -99,7 +101,8 @@ use pico2w_300yen_lcd::supervisor;
 use pico2w_300yen_lcd::ticker::civil;
 use pico2w_300yen_lcd::ticker::config::{self, ConfigSource, DebugCrash, LayoutName, StatusMode, TickerConfig};
 use pico2w_300yen_lcd::ticker::health::{self, LastReset, Limits, Who};
-use pico2w_300yen_lcd::ticker::power::{self, PowerConfig, PowerState, PowerStatus};
+use pico2w_300yen_lcd::ticker::news::{self, FeedParser, NewsCache};
+use pico2w_300yen_lcd::ticker::power::{self, PowerConfig, PowerDisplay, PowerHistory, PowerState, PowerStatus, PowerTrend};
 use pico2w_300yen_lcd::ticker::slideshow::{self, SlideConfig};
 use pico2w_300yen_lcd::ticker::sntp::{self, SntpError};
 use pico2w_300yen_lcd::ticker::sntp_net::{self, SntpBuffers, Sync};
@@ -156,16 +159,60 @@ bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => UsbInterruptHandler<USB>;
 });
 
+struct UsbAccessHandler {
+    request: Mutex<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, RefCell<pico2w_300yen_lcd::ticker::usb_access::AccessRequest>>,
+    sd_ready: bool,
+    wifi_config: Result<(), &'static str>,
+}
+
+impl ReceiverHandler for UsbAccessHandler {
+    fn new() -> Self {
+        Self {
+            request: Mutex::new(RefCell::new(pico2w_300yen_lcd::ticker::usb_access::AccessRequest::new())),
+            sd_ready: false,
+            wifi_config: Err("SD not checked"),
+        }
+    }
+
+    async fn handle_data(&self, data: &[u8]) {
+        let requests = self.request.lock(|request| request.borrow_mut().receive(data));
+        for _ in 0..requests {
+            let response: String<112> = with_model(|m| {
+                let ready = m.web_listening && NET_READY.load(Ordering::Relaxed)
+                    && !m.web_url.is_empty() && m.web_code.len() == 6;
+                let mut response = String::new();
+                let _ = write!(response, "USB_WEB_ACCESS {{\"version\":\"{}\",\"ready\":{},\"url\":\"{}\",\"code\":\"{}\"}}",
+                    FIRMWARE_VERSION, ready, if ready { m.web_url.as_str() } else { "" },
+                    if ready { m.web_code.as_str() } else { "" });
+                response
+            });
+            // Only an explicit USB query emits the code. No periodic or network log.
+            log::info!("{}", response);
+            // Retain startup diagnostics for hosts that connect after USB enumeration.
+            // Static error labels contain no SSID, password or file contents.
+            log::info!("USB_SD_BOOT_STATUS card_ready={} wifi_config={:?}", self.sd_ready, self.wifi_config);
+        }
+    }
+}
+
 #[embassy_executor::task]
-async fn usb_task(mut device: UsbDevice<'static, UsbDriver<'static, USB>>, class: LogClass) -> ! {
-    static LOGGER: embassy_usb_logger::UsbLogger<2048, embassy_usb_logger::DummyHandler> = embassy_usb_logger::UsbLogger::new();
+async fn usb_task(
+    mut device: UsbDevice<'static, UsbDriver<'static, USB>>,
+    class: LogClass,
+    sd_ready: bool,
+    wifi_config: Result<(), &'static str>,
+) -> ! {
+    static LOGGER: static_cell::StaticCell<embassy_usb_logger::UsbLogger<2048, UsbAccessHandler>> = static_cell::StaticCell::new();
+    let logger = LOGGER.init(embassy_usb_logger::UsbLogger::new());
+    logger.with_handler(UsbAccessHandler { sd_ready, wifi_config, ..UsbAccessHandler::new() });
     // This is the sole logger registration, before any application telemetry.
     unsafe {
-        let _ = log::set_logger_racy(&LOGGER);
+        let _ = log::set_logger_racy(&*logger);
         log::set_max_level_racy(log::LevelFilter::Info);
     }
     log::info!("TICKER_BOOT version={} private_provision={} lcd_frames={}", FIRMWARE_VERSION, !provision::MATTER.is_empty(), Display::frame_count());
-    embassy_futures::join::join(device.run(), LOGGER.create_future_from_class(class)).await;
+    log::info!("SD_BOOT miso_gp=19 card_ready={} wifi_config={:?}", sd_ready, wifi_config);
+    embassy_futures::join::join(device.run(), logger.create_future_from_class(class)).await;
     core::future::pending().await
 }
 
@@ -218,6 +265,27 @@ const _: () = assert!(scroll::TEXT_MAX >= MESSAGE_MAX + scroll::SETTINGS_MAX);
 // ============================================================
 
 static mut NET_BUFFERS: NetBuffers = NetBuffers::new();
+type SharedDisplay = AsyncMutex<ThreadModeRawMutex, Display>;
+static SHARED_DISPLAY: static_cell::StaticCell<SharedDisplay> = static_cell::StaticCell::new();
+// Prevent the try_lock renderer from starving a queued news borrower.
+static NEWS_PAUSE: AtomicBool = AtomicBool::new(false);
+
+struct NewsPause;
+
+impl NewsPause {
+    fn begin() -> Self {
+        NEWS_PAUSE.store(true, Ordering::Release);
+        Self
+    }
+}
+
+impl Drop for NewsPause {
+    fn drop(&mut self) {
+        NEWS_PAUSE.store(false, Ordering::Release);
+    }
+}
+// One owner: jobs_task. Temporary parsing uses BACK, not another static buffer.
+static mut NEWS_CACHE: NewsCache = NewsCache::new();
 static mut TCP_STATE: TcpState = TcpState::new();
 static mut SECTOR_BUFFERS: SectorBuffers = SectorBuffers::new();
 static mut SNTP_BUFFERS: SntpBuffers = SntpBuffers::new();
@@ -262,11 +330,16 @@ struct Shared {
     weather: Option<Weather>,
     power: PowerState,
     power_gen: u32,
+    power_display: PowerDisplay,
+    power_minutes: u16,
+    power_history: PowerHistory,
+    power_trend: PowerTrend,
     place: String<32>,
     /// 流れる文字と、その世代 (変わったらスクロール位置を右端に戻す)
     message: String<MESSAGE_MAX>,
     message_gen: u32,
     scroll_px: u8,
+    rotate_180: bool,
     /// 画面構成と状態 3 行の出し方 (ticker.txt)
     layout: Layout,
     status_mode: StatusMode,
@@ -323,10 +396,15 @@ impl Shared {
             weather: None,
             power: PowerState::new(PowerStatus::Disabled),
             power_gen: 0,
+            power_display: PowerDisplay::Normal,
+            power_minutes: 5,
+            power_history: PowerHistory::new(),
+            power_trend: PowerTrend::new(),
             place: String::new(),
             message: String::new(),
             message_gen: 0,
             scroll_px: 1,
+            rotate_180: false,
             layout: Layout::Glass,
             status_mode: StatusMode::Auto,
             boot_at: Instant::from_ticks(0),
@@ -509,6 +587,8 @@ fn draw_screen(frame: &mut BackBuffer, bg: &[u16], m: &Shared, scroll_x: i32) {
     let view = View {
         clock,
         power: m.power.view(now.as_millis() as u32),
+        power_display: m.power_display,
+        power_trend: Some(&m.power_trend),
         place: &m.place,
         weather: m.weather.map(|w| WeatherView {
             temperature: w.temperature,
@@ -599,8 +679,9 @@ fn banner_of(m: &Shared, now: Instant) -> Option<Banner<'_>> {
 /// 状態) が変わったフレームだけ組み立て直す。文字が変わったら右端から入り直し、URL / コードだけが変わったときは
 /// 位置をそのままにする (流れている途中で飛ばない)。
 #[embassy_executor::task]
-async fn render_task(mut display: Display) {
+async fn render_task(shared: &'static SharedDisplay) {
     let mut power_gen = 0;
+    let mut history_key = (u32::MAX, u64::MAX, 0u16);
     let mut message_gen = u32::MAX;
     let mut scroll_key = (u32::MAX, u32::MAX, SettingsPart::Hidden);
     let mut jump_gen = 0u32;
@@ -615,6 +696,18 @@ async fn render_task(mut display: Display) {
     let mut stats_at = Instant::now();
     loop {
         supervisor::beat(Who::Render);
+        if NEWS_PAUSE.load(Ordering::Acquire) {
+            last_frame = Display::frame_count();
+            Timer::after(Duration::from_millis(16)).await;
+            continue;
+        }
+        let Ok(mut display) = shared.try_lock() else {
+            // News holds BACK. PIO/DMA still scans the separate SRAM front buffer.
+            // Keep this task's heartbeat alive without drawing or presenting.
+            last_frame = Display::frame_count();
+            Timer::after(Duration::from_millis(16)).await;
+            continue;
+        };
         let started = Instant::now();
         let frame_now = Display::frame_count();
         let elapsed_frames = frame_now.wrapping_sub(last_frame).clamp(1, 8) as i32;
@@ -622,13 +715,20 @@ async fn render_task(mut display: Display) {
         let power_presented = MODEL.lock(|cell| {
             let mut guard = cell.borrow_mut();
             let m = &mut *guard;
+            let now_secs = Instant::now().as_millis() / 1000;
+            let next_history_key = (m.power_gen, now_secs / 5, m.power_minutes);
+            if m.power_display == PowerDisplay::Graph && next_history_key != history_key {
+                m.power_history.plot(now_secs, m.power_minutes, &mut m.power_trend);
+                history_key = next_history_key;
+            }
             let part = settings_part(m, Instant::now());
             let key = (m.message_gen, m.web_gen, part);
             if key != scroll_key {
                 scroll_key = key;
                 compose_scroll(m, part);
             }
-            let (_, scroll_w) = m.layout.scroll_area(false);
+            let effective_layout = screen::effective_layout(m.layout, m.power_display, m.power.status);
+            let (_, scroll_w) = effective_layout.scroll_area(false);
             if m.message_gen != message_gen {
                 message_gen = m.message_gen;
                 scroll_x = scroll_w;
@@ -644,8 +744,9 @@ async fn render_task(mut display: Display) {
                 }
             }
             let m = &*m;
+            display.set_rotate_180(m.rotate_180);
             slideshow::BG.lock(|bg| draw_screen(display.back(), &bg.borrow()[..], m, scroll_x));
-            (m.power_gen, m.power.view(Instant::now().as_millis() as u32))
+            (m.power_gen, m.power.view(Instant::now().as_millis() as u32), m.power_display, m.rotate_180, m.power_minutes, m.power_trend.has_data)
         });
         let spent = started.elapsed().as_micros();
         render_us_max = render_us_max.max(spent);
@@ -678,7 +779,9 @@ async fn render_task(mut display: Display) {
         }
         if power_presented.0 != power_gen {
             power_gen = power_presented.0;
-            log::info!("DISPLAY_PRESENT raw_mW={:?} status={:?} frame={}", power_presented.1.milliwatts, power_presented.1.status, Display::frame_count());
+            log::info!("DISPLAY_PRESENT raw_mW={:?} status={:?} frame={} rotate={} power_display={} power_minutes={} graph_data={}",
+                power_presented.1.milliwatts, power_presented.1.status, Display::frame_count(),
+                if power_presented.3 { 180 } else { 0 }, power_presented.2.name(), power_presented.4, power_presented.5);
         }
     }
 }
@@ -705,6 +808,91 @@ impl BodySink for BufSink<'_> {
         }
         Ok(())
     }
+}
+
+struct NewsSink<'a> {
+    parser: FeedParser<'a>,
+}
+
+impl BodySink for NewsSink<'_> {
+    async fn push(&mut self, bytes: &[u8]) -> Result<(), OtaError> {
+        if !self.parser.push(bytes) { return Err(OtaError::BadSize); }
+        embassy_futures::yield_now().await;
+        Ok(())
+    }
+}
+
+fn news_now() -> Option<i64> {
+    MODEL.lock(|m| m.borrow().clock.map(|sync| sync.now_unix()))
+}
+
+fn publish_news(cache: &mut NewsCache, config: &TickerConfig) {
+    cache.set_topics(news::Topics::parse(&config.news_topics).unwrap_or_else(news::Topics::defaults));
+    let now = news_now();
+    with_model(|m| {
+        if cache.write_next(&mut m.message, now) {
+            m.message_gen = m.message_gen.wrapping_add(1);
+        } else if m.message.as_str() != "ニュース更新待ち" {
+            m.message.clear();
+            let _ = m.message.push_str("ニュース更新待ち");
+            m.message_gen = m.message_gen.wrapping_add(1);
+        }
+    });
+}
+
+/// One bounded batch per five minutes; resume unfinished topics next time.
+async fn do_news(net: &Net<'_>, bufs: &mut NetBuffers, shared: &'static SharedDisplay,
+    cache: &mut NewsCache, job: &mut Job, config: &TickerConfig)
+{
+    let topics = news::Topics::parse(&config.news_topics).unwrap_or_else(news::Topics::defaults);
+    cache.set_topics(topics);
+    with_model(|m| { m.msg.clear(); let _ = m.msg.push_str("fetching"); });
+    let _pause = NewsPause::begin();
+    let mut display = shared.lock().await;
+    display.set_rotate_180(config.rotate_180);
+    screen::draw_fetch_notice(&mut pico2w_300yen_lcd::ui::canvas::Canvas::new(&mut display.back().data));
+    display.present().await;
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(news::FETCH_BUDGET_MS);
+    let frames_before = Display::frame_count();
+    let front_before = display.front_fingerprint();
+    let mut successful = 0usize;
+    let mut attempted = 0usize;
+    let now = news_now();
+    log::info!("NEWS_BEGIN frame={} budget_ms={} scratch_bytes={} topics={} rotate={} mapping_ok={}", frames_before, news::FETCH_BUDGET_MS, news::ITEM_BYTES, topics.count(), if config.rotate_180 { 180 } else { 0 }, display.front_matches_back());
+    for _ in 0..topics.count() {
+        let instant = Instant::now();
+        if instant >= deadline { break; }
+        let topic = cache.next_topic;
+        cache.next_topic = (topic + 1) % topics.count();
+        attempted += 1;
+        if !news::request_url(topics, topic, &mut bufs.url) { continue; }
+        let scratch = display.back().scratch_bytes();
+        let mut sink = NewsSink { parser: FeedParser::new(&mut scratch[..news::ITEM_BYTES], now) };
+        let mut client = net.client(&mut bufs.tls_rx, &mut bufs.tls_tx);
+        let result = with_timeout(deadline - instant,
+            http::fetch(&mut client, &mut bufs.url, &mut bufs.http_rx, &mut bufs.chunk, &mut sink)).await;
+        match result {
+            Ok(Ok(fetched)) if fetched.status == 200 && sink.parser.complete() => {
+                cache.replace(topic, sink.parser.headlines());
+                successful += 1;
+                log::info!("NEWS_FEED topic={} bytes={} items={} skipped={}", topics.label(topic).unwrap_or(""), fetched.received, sink.parser.items, sink.parser.skipped);
+            }
+            Ok(Ok(fetched)) => log::warn!("NEWS_FEED_FAILED topic={} status={} complete={}", topics.label(topic).unwrap_or(""), fetched.status, sink.parser.complete()),
+            Ok(Err(error)) => log::warn!("NEWS_FEED_FAILED topic={} error={:?}", topics.label(topic).unwrap_or(""), error),
+            Err(_) => log::warn!("NEWS_FEED_FAILED topic={} timeout", topics.label(topic).unwrap_or("")),
+        }
+    }
+    let front_unchanged = display.front_fingerprint() == front_before;
+    log::info!("NEWS_END elapsed_ms={} attempted={} ok={} scan_frames={} front_unchanged={} dma_errors={:08x}",
+        started.elapsed().as_millis(), attempted, successful, Display::frame_count().wrapping_sub(frames_before), front_unchanged, Display::scan_error_bits());
+    drop(display);
+    job.ok(Duration::from_secs(news::REFRESH_SECS));
+    with_model(|m| {
+        m.msg.clear();
+        let _ = m.msg.push_str(if successful > 0 { "ok(news)" } else { "news retry" });
+    });
+    publish_news(cache, config);
 }
 
 /// `url` を GET して本文を `out` へ。戻り値は (HTTP ステータス, 受信長, 溢れたか)
@@ -1081,6 +1269,8 @@ struct Jobs {
     sectors: &'static mut SectorBuffers,
     sntp_bufs: &'static mut SntpBuffers,
     body: &'static mut [u8; weather::BODY_MAX],
+    display: &'static SharedDisplay,
+    news_cache: &'static mut NewsCache,
     config: TickerConfig,
     ota: OtaState,
     slots: Result<Slots, OtaError>,
@@ -1193,6 +1383,11 @@ impl web_server::App for WebHost<'_> {
                     j.float(w.temperature, 1);
                     j.field_int("code", i64::from(w.code));
                     j.field_str("condition", w.condition_ja());
+                    j.key("rain_pct");
+                    match w.rain_pct {
+                        Some(p) => j.int(i64::from(p)),
+                        None => j.null(),
+                    }
                     j.end_object();
                 }
                 None => j.null(),
@@ -1227,7 +1422,8 @@ impl web_server::App for WebHost<'_> {
             self.weather_job.failures = 0;
             with_model(|m| m.weather = None);
         }
-        if old.message_url != new.message_url || (old.local_message && !new.local_message) {
+        let topics_changed = old.news_topics != new.news_topics;
+        if topics_changed || old.news != new.news || old.message_url != new.message_url || (old.local_message && !new.local_message) {
             self.message_job.next = Instant::now();
             self.message_job.failures = 0;
         }
@@ -1236,6 +1432,9 @@ impl web_server::App for WebHost<'_> {
             m.tz_offset_secs = new.tz_offset_secs;
             m.place = new.place.clone();
             m.scroll_px = new.scroll_px;
+            m.rotate_180 = new.rotate_180;
+            m.power_display = new.power_display;
+            m.power_minutes = new.power_minutes;
             m.layout = layout;
             m.status_mode = new.status;
             m.show_settings = new.show_settings;
@@ -1247,11 +1446,16 @@ impl web_server::App for WebHost<'_> {
                 }
                 m.msg.clear();
                 let _ = m.msg.push_str("ok(local)");
-            } else if old.local_message {
+            } else if old.local_message || old.news != new.news || (new.news && topics_changed) {
+                m.message.clear();
+                m.message_gen = m.message_gen.wrapping_add(1);
                 m.msg.clear();
                 let _ = m.msg.push_str("---");
             }
         });
+        log::info!("DISPLAY_CONFIG rotate={} power_display={} power_minutes={} news={} topics={}",
+            if new.rotate_180 { 180 } else { 0 }, new.power_display.name(), new.power_minutes, new.news,
+            news::Topics::parse(&new.news_topics).map_or(0, |topics| topics.count()));
         let reload = old.images != new.images || old.layout != new.layout;
         slideshow::LIVE.lock(|l| {
             let mut l = l.borrow_mut();
@@ -1327,11 +1531,13 @@ async fn matter_task(stack: Stack<'static>, config: PowerConfig) {
 }
 
 fn publish_power(update: matter::Update) {
-    let now = Instant::now().as_millis() as u32;
+    let now_ms = Instant::now().as_millis();
+    let now = now_ms as u32;
     with_model(|m| {
         match update {
             matter::Update::Sample(value) => {
                 m.power.received(value, now);
+                m.power_history.record(now_ms / 1000, value);
                 if let Some(mw) = value {
                     log::info!("ACTIVE_POWER raw_mW={mw} watts={}", power::watts(mw));
                 } else { log::info!("ACTIVE_POWER_NULL"); }
@@ -1363,6 +1569,7 @@ async fn jobs_task(work: NetWork) {
             let mut ntp_job = Job::new();
             let mut weather_job = Job::new();
             let mut message_job = Job::new();
+            let mut news_rotate_at = Instant::now();
             let mut weather_plain_http = false;
             let mut first_ota_done = !j.ota_possible;
             let mut reboot_requested = false;
@@ -1470,8 +1677,20 @@ async fn jobs_task(work: NetWork) {
                     do_weather(&j.net, j.bufs, &mut j.body[..], &j.config, &mut weather_plain_http, &mut weather_job).await;
                     ROUND_WEATHER.store(true, Ordering::Relaxed);
                 } else if ready && first_ota_done && !j.config.local_message && message_job.due() {
-                    do_message(&j.net, j.bufs, &mut j.body[..], &j.config, &mut message_job).await;
+                    if j.config.news {
+                        noinline(do_news(&j.net, j.bufs, j.display, j.news_cache, &mut message_job, &j.config)).await;
+                        news_rotate_at = Instant::now() + Duration::from_secs(news::ROTATE_SECS);
+                    } else {
+                        do_message(&j.net, j.bufs, &mut j.body[..], &j.config, &mut message_job).await;
+                    }
                     ROUND_MESSAGE.store(true, Ordering::Relaxed);
+                }
+
+                if j.config.news && !j.config.local_message && ROUND_MESSAGE.load(Ordering::Relaxed)
+                    && Instant::now() >= news_rotate_at
+                {
+                    publish_news(j.news_cache, &j.config);
+                    news_rotate_at = Instant::now() + Duration::from_secs(news::ROTATE_SECS);
                 }
 
                 // --- 検証済みイメージへの FLASH_UPDATE 再起動 / 巻き戻されたイメージの再試行は main が行う ---
@@ -1841,7 +2060,7 @@ impl LinkUi for RecoveryLinkUi {
 /// 回復モードに渡すもの (main が `embassy_rp::init` の Peripherals から取り出す)
 struct RecoveryParts {
     display: Display,
-    sd_miso: Peri<'static, PIN_0>,
+    sd_miso: Peri<'static, PIN_19>,
     sd_cs: Peri<'static, PIN_26>,
     sd_mosi: Peri<'static, PIN_27>,
     sd_clk: Peri<'static, PIN_28>,
@@ -1854,7 +2073,7 @@ struct RecoveryParts {
 
 /// SD の `wifi.txt` だけを、期限付きで読む (回復モードで data 区画に写しが無いとき)
 fn read_wifi_txt_only(
-    miso: Peri<'static, PIN_0>,
+    miso: Peri<'static, PIN_19>,
     cs: Peri<'static, PIN_26>,
     mosi: Peri<'static, PIN_27>,
     clk: Peri<'static, PIN_28>,
@@ -1954,7 +2173,6 @@ async fn main(spawner: Spawner) {
         pin4: p.PIN_4,
         pin5: p.PIN_5,
         pin6: p.PIN_6,
-        pin7: p.PIN_7,
         pin8: p.PIN_8,
         pin9: p.PIN_9,
         pin10: p.PIN_10,
@@ -1966,7 +2184,6 @@ async fn main(spawner: Spawner) {
         pin16: p.PIN_16,
         pin17: p.PIN_17,
         pin18: p.PIN_18,
-        pin19: p.PIN_19,
         pin20: p.PIN_20,
         pin21: p.PIN_21,
         pin22: p.PIN_22,
@@ -1987,7 +2204,7 @@ async fn main(spawner: Spawner) {
         spawner
             .spawn(jobs_task(NetWork::Recovery(spawner, RecoveryParts {
                 display,
-                sd_miso: p.PIN_0,
+                sd_miso: p.PIN_19,
                 sd_cs: p.PIN_26,
                 sd_mosi: p.PIN_27,
                 sd_clk: p.PIN_28,
@@ -2014,7 +2231,7 @@ async fn main(spawner: Spawner) {
     let mut power_config = None;
     let mut power_status = PowerStatus::Disabled;
     let (config, config_note, credentials): (TickerConfig, String<80>, Result<WifiCredentials, &'static str>) =
-        match init_sd(p.PIN_0, p.PIN_26, p.PIN_27, p.PIN_28) {
+        match init_sd(p.PIN_19, p.PIN_26, p.PIN_27, p.PIN_28) {
             Ok(volume_mgr) => {
                 if provision::install_missing(&volume_mgr).is_err() {
                     defmt::warn!("private SD provisioning failed");
@@ -2132,6 +2349,10 @@ async fn main(spawner: Spawner) {
         m.power = PowerState::new(power_status);
         m.place = config.place.clone();
         m.scroll_px = config.scroll_px;
+        m.rotate_180 = config.rotate_180;
+        m.power_display = config.power_display;
+        m.power_minutes = config.power_minutes;
+        m.power_trend.minutes = config.power_minutes;
         m.show_settings = config.show_settings;
         m.layout = layout;
         m.status_mode = config.status;
@@ -2184,10 +2405,12 @@ async fn main(spawner: Spawner) {
     slideshow::fill_default(layout);
     MODEL.lock(|cell| {
         let m = cell.borrow();
+        display.set_rotate_180(m.rotate_180);
         slideshow::BG.lock(|bg| draw_screen(display.back(), &bg.borrow()[..], &m, layout.scroll_area(false).1));
     });
     display.start(Irqs);
     boot_trace::stage(Stage::DisplayStarted);
+    let display: &'static SharedDisplay = &*SHARED_DISPLAY.init(AsyncMutex::new(display));
     spawner.spawn(render_task(display)).unwrap();
     // 生存確認つきの監視 (TBYB の buy 待ちも。締め切りを過ぎたら再ロードをやめて旧版へ戻る)
     supervisor::start(Limits::TICKER);
@@ -2216,7 +2439,7 @@ async fn main(spawner: Spawner) {
 
     // --- picotool 用 USB reset interface ---
     let (usb, class) = build_logged_usb_device(UsbDriver::new(p.USB, Irqs), "Network Ticker");
-    spawner.spawn(usb_task(usb, class)).unwrap();
+    spawner.spawn(usb_task(usb, class, sd.is_some(), credentials.as_ref().map(|_| ()).map_err(|e| *e))).unwrap();
 
     // --- CYW43439 + embassy-net (DHCP) ---
     boot_trace::stage(Stage::WifiPowerCycle);
@@ -2259,6 +2482,8 @@ async fn main(spawner: Spawner) {
             sectors: unsafe { &mut *addr_of_mut!(SECTOR_BUFFERS) },
             sntp_bufs: unsafe { &mut *addr_of_mut!(SNTP_BUFFERS) },
             body: unsafe { &mut *addr_of_mut!(BODY) },
+            display,
+            news_cache: unsafe { &mut *addr_of_mut!(NEWS_CACHE) },
             config,
             ota,
             slots: boot.slots,

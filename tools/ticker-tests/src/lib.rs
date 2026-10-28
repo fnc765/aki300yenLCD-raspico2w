@@ -15,12 +15,18 @@ pub mod config;
 pub mod digits;
 #[path = "../../../src/ticker/health.rs"]
 pub mod health;
+#[path = "../../../src/ticker/news.rs"]
+pub mod news;
+#[cfg(test)]
+mod news_tests;
 #[path = "../../../src/lcd/scan.rs"]
 pub mod lcd_scan;
 #[path = "../../../src/ticker/power.rs"]
 pub mod power;
 #[path = "../../../src/ticker/sntp.rs"]
 pub mod sntp;
+#[path = "../../../src/ticker/usb_access.rs"]
+pub mod usb_access;
 #[path = "../../../src/ticker/weather.rs"]
 pub mod weather;
 #[path = "../../../src/font/shinonome.rs"]
@@ -61,6 +67,31 @@ mod web_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_display_and_all_graph_periods_save_without_resetting_other_settings() {
+        for minutes in power::HISTORY_RANGES {
+            let text = format!("rotate=180\nlayout=dock\npower_display=graph\npower_minutes={minutes}\n");
+            let (cfg, any) = config::TickerConfig::parse(text.as_bytes());
+            assert!(any);
+            assert_eq!(cfg.power_display, power::PowerDisplay::Graph);
+            assert_eq!(cfg.power_minutes, minutes);
+            assert!(cfg.rotate_180);
+            assert_eq!(cfg.layout, config::LayoutName::Dock);
+            assert!(config::valid_value("power_minutes", &minutes.to_string()));
+        }
+        for invalid in ["0", "2", "61", "1441", "-1", "yes"] {
+            assert!(!config::valid_value("power_minutes", invalid));
+        }
+        assert!(!config::valid_value("power_display", "huge"));
+        let mut out = [0u8; config::CONFIG_MAX];
+        let n = config::rewrite(b"# keep\nmessage=hello\nrotate=180\n", &[("power_display", Some("large")), ("power_minutes", Some("1"))], &mut out).unwrap();
+        let (cfg, _) = config::TickerConfig::parse(&out[..n]);
+        assert_eq!(cfg.power_display, power::PowerDisplay::Large);
+        assert_eq!(cfg.power_minutes, 1);
+        assert!(cfg.rotate_180 && cfg.local_message);
+        assert!(core::str::from_utf8(&out[..n]).unwrap().contains("# keep\n"));
+    }
 
     #[test]
     fn civil_known_epochs() {
@@ -107,6 +138,7 @@ mod tests {
         assert_eq!(c.place.as_str(), "東京");
         assert_eq!(c.tz_offset_secs, 32_400);
         assert_eq!(c.scroll_px, 1);
+        assert!(!c.rotate_180);
         assert_eq!(c.message_url.as_str(), config::DEFAULT_MESSAGE_URL);
 
         let text = "\u{feff}# comment\r\nLAT = 43.0621 # sapporo\r\nlon=141.3544\r\ntz=+09:00\r\nplace=札幌\r\nscroll=2\r\nmessage_url=https://example.com/m.txt\r\nbogus=1\r\n";
@@ -123,6 +155,23 @@ mod tests {
         let (c, any) = config::TickerConfig::parse(b"lat=999\nlon=abc\ntz=+30\nscroll=0\nmessage_url=ftp://x\nplace=\n");
         assert!(!any);
         assert_eq!(c, config::TickerConfig::default());
+    }
+
+    #[test]
+    fn config_rotation_round_trip() {
+        let old = b"# keep this comment\nrotate=0\nmessage=hello\n";
+        let mut out = [0u8; 256];
+        let n = config::rewrite(old, &[("rotate", Some("180"))], &mut out).unwrap();
+        let (c, any) = config::TickerConfig::parse(&out[..n]);
+        assert!(any && c.rotate_180);
+        assert_eq!(config::message_text(&out[..n]), Some("hello"));
+        assert!(out[..n].starts_with(b"# keep this comment\n"));
+        let (c, any) = config::TickerConfig::parse(b"ROTATE = 0 # normal\n");
+        assert!(any && !c.rotate_180);
+        for value in ["90", "-180", "360", "yes", ""] {
+            let (c, any) = config::TickerConfig::parse(format!("rotate={value}\n").as_bytes());
+            assert!(!any && !c.rotate_180, "{value}");
+        }
     }
 
     #[test]

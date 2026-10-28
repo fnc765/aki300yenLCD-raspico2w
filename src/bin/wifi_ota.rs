@@ -400,7 +400,7 @@ async fn main(spawner: Spawner) {
     boot.start_tbyb_feeding(&spawner);
 
     // --- SD カードから wifi.txt (GPIO SPI は同期処理なので走査開始前に済ませる) ---
-    let credentials: Result<WifiCredentials, &'static str> = match init_sd(p.PIN_0, p.PIN_26, p.PIN_27, p.PIN_28) {
+    let credentials: Result<WifiCredentials, &'static str> = match init_sd(p.PIN_19, p.PIN_26, p.PIN_27, p.PIN_28) {
         Ok(volume_mgr) => read_credentials(&volume_mgr),
         Err(message) => Err(message),
     };
@@ -418,7 +418,6 @@ async fn main(spawner: Spawner) {
         pin4: p.PIN_4,
         pin5: p.PIN_5,
         pin6: p.PIN_6,
-        pin7: p.PIN_7,
         pin8: p.PIN_8,
         pin9: p.PIN_9,
         pin10: p.PIN_10,
@@ -430,7 +429,6 @@ async fn main(spawner: Spawner) {
         pin16: p.PIN_16,
         pin17: p.PIN_17,
         pin18: p.PIN_18,
-        pin19: p.PIN_19,
         pin20: p.PIN_20,
         pin21: p.PIN_21,
         pin22: p.PIN_22,

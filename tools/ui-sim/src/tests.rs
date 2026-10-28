@@ -8,6 +8,100 @@ use crate::ui::icons;
 use crate::ui::{HEIGHT, PIXELS, WIDTH};
 
 #[test]
+fn lcd_gray_test_keeps_every_body_pixel_constant_and_labels_inside_bands() {
+    let mut previous = vec![0; PIXELS];
+    for phase_reset in [false, true] {
+        let mut pixels = vec![0; PIXELS];
+        crate::ui::lcd_gray::render(&mut pixels, phase_reset);
+        for y in 12..84 {
+            assert!(pixels[y * WIDTH..(y + 1) * WIDTH].iter().all(|&p| p == crate::ui::lcd_gray::GRAY));
+        }
+        for (y0, y1) in [(0, 12), (84, 96)] {
+            assert!(pixels[y0 * WIDTH..y1 * WIDTH].contains(&color::palette::WHITE));
+            for y in y0..y1 {
+                assert_eq!(pixels[y * WIDTH], color::palette::BLACK);
+                assert_eq!(pixels[y * WIDTH + WIDTH - 1], color::palette::BLACK);
+            }
+        }
+        if phase_reset {
+            assert_eq!(&pixels[12 * WIDTH..], &previous[12 * WIDTH..]);
+        }
+        previous = pixels;
+    }
+}
+
+#[test]
+fn lcd_rotation_preserves_rectangular_geometry_and_pixel_conversion() {
+    let src = [1u16, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    for rotate in [false, true] {
+        let mut dst = [0u32; 12];
+        for y in 0..3 {
+            let row = crate::ui::rotation::source_row(y, 3, rotate);
+            crate::ui::rotation::copy_pixels(&src[row * 4..(row + 1) * 4], &mut dst[y * 4..(y + 1) * 4], rotate, |c| u32::from(c) * 17);
+        }
+        let expected: Vec<_> = if rotate { src.iter().rev().map(|&c| u32::from(c) * 17).collect() } else { src.iter().map(|&c| u32::from(c) * 17).collect() };
+        assert_eq!(dst.as_slice(), expected);
+    }
+}
+
+#[test]
+fn power_focus_preserves_status_band_and_rotates_large_and_graph_views() {
+    use crate::ui::screen::Layout;
+    use crate::scenario::{HistoryJson, PowerJson, Scenario};
+    use crate::ui::{PIXELS, WIDTH};
+    let mut sc = Scenario::default();
+    sc.power = Some(PowerJson { milliwatts: Some(343300), status: "fresh".into(), age_secs: 0 });
+    sc.power_now_secs = 300;
+    sc.power_history = (0..=300).step_by(5).map(|t| HistoryJson { at_secs: t, milliwatts: Some((t % 100) as i64 * 1000) }).collect();
+    let bg = vec![0; PIXELS];
+    for expanded in [false, true] {
+        sc.status.expanded = expanded;
+        sc.power_display = "normal".into();
+        let normal = crate::output::render_frame(&sc, &bg, 32, Layout::Glass, 0, 0);
+        for mode in ["large", "graph"] {
+            sc.power_display = mode.into();
+            for minutes in crate::power::HISTORY_RANGES {
+                sc.power_minutes = minutes;
+                let frame = crate::output::render_frame(&sc, &bg, 32, Layout::Dock, 0, 0);
+                let row = if expanded { 61 } else { 74 };
+                assert_eq!(&frame[row * WIDTH..], &normal[row * WIDTH..]);
+                assert_ne!(&frame[..row * WIDTH], &normal[..row * WIDTH]);
+                sc.rotate = 180;
+                let rotated = crate::output::render_frame(&sc, &bg, 32, Layout::Dock, 0, 0);
+                assert!(frame.iter().eq(rotated.iter().rev()));
+                sc.rotate = 0;
+            }
+        }
+    }
+    sc.power = None;
+    sc.power_display = "graph".into();
+    let disabled = crate::output::render_frame(&sc, &bg, 32, Layout::Dock, 0, 0);
+    sc.power_display = "normal".into();
+    assert_eq!(disabled, crate::output::render_frame(&sc, &bg, 32, Layout::Dock, 0, 0));
+}
+
+#[test]
+fn screen_rotation_includes_every_widget_and_status_layout() {
+    use crate::scenario::{Scenario, PowerJson};
+    use crate::ui::screen::Layout;
+    let mut sc = Scenario::default();
+    sc.power = Some(PowerJson { milliwatts: Some(354_300), status: "fresh".into(), age_secs: 0 });
+    let bg: Vec<_> = (0..PIXELS).map(|i| i as u16).collect();
+    for layout in [Layout::Glass, Layout::Dock, Layout::Classic] {
+        for expanded in [false, true] {
+            sc.status.expanded = expanded;
+            sc.rotate = 0;
+            let normal = crate::output::render_frame(&sc, &bg, 32, layout, 0, 0);
+            sc.rotate = 180;
+            let rotated = crate::output::render_frame(&sc, &bg, 32, layout, 0, 0);
+            assert!(normal.iter().eq(rotated.iter().rev()));
+            assert_eq!(rotated[0], normal[PIXELS - 1]);
+            assert_eq!(rotated[WIDTH - 1], normal[PIXELS - WIDTH]);
+        }
+    }
+}
+
+#[test]
 fn blend_matches_reference() {
     for &(d, s) in &[(0u16, 0xffffu16), (0x1234, 0xabcd), (0xf800, 0x07e0), (0x001f, 0xffe0)] {
         for a in 0..=32u8 {
@@ -155,6 +249,233 @@ fn icons_are_rectangular() {
     }
 }
 
+/// Audit requested text extents before the canvas clips them, including extreme meter values.
+/// The moving ticker intentionally enters/leaves its viewport; fixed widgets must fit completely.
+#[test]
+fn power_widgets_fit_without_clipping_overlap_or_misaligned_values() {
+    use crate::power::{self, PowerHistory, PowerTrend};
+    use crate::scenario::{HistoryJson, PowerJson, Scenario};
+    use crate::ui::canvas::Canvas;
+    use crate::ui::screen::{self, Layout};
+    let bg = vec![0; PIXELS];
+    let mut issues = std::collections::BTreeSet::new();
+    for mode in ["large", "graph"] {
+        for expanded in [false, true] {
+            for minutes in power::HISTORY_RANGES {
+                for value in [Some(0), Some(50), Some(343300), Some(999900), Some(3680000),
+                    Some(-3680000), Some(100000000000000), Some(i64::MAX), Some(i64::MIN), None] {
+                    let mut sc = Scenario::default();
+                    sc.power_display = mode.into();
+                    sc.power_minutes = minutes;
+                    sc.power = Some(PowerJson { milliwatts: value, status: if value.is_some() { "stale" } else { "waiting" }.into(), age_secs: 20 });
+                    sc.status.expanded = expanded;
+                    sc.clock.as_mut().unwrap().month = 12;
+                    sc.clock.as_mut().unwrap().day = 31;
+                    sc.clock.as_mut().unwrap().hour = 23;
+                    sc.clock.as_mut().unwrap().minute = 59;
+                    sc.clock.as_mut().unwrap().second = 59;
+                    sc.weather.as_mut().unwrap().temperature = -99.9;
+                    sc.weather.as_mut().unwrap().code = 99;
+                    sc.message.clear();
+                    sc.power_history = vec![HistoryJson { at_secs: 60, milliwatts: value }];
+                    let mut history = PowerHistory::new();
+                    let mut trend = PowerTrend::new();
+                    history.record(60, value);
+                    history.plot(60, minutes, &mut trend);
+                    let text = sc.scroll_text();
+                    let mut view = sc.view(0, 0, &text);
+                    view.power_trend = Some(&trend);
+                    let mut pixels = vec![0; PIXELS];
+                    let mut canvas = Canvas::new(&mut pixels);
+                    canvas.audit_layout();
+                    screen::render(&mut canvas, &bg, 32, &view, Layout::Glass);
+                    let cutoff = if expanded { 61 } else { 74 };
+                    let regions: Vec<_> = canvas.draw_regions().iter().filter(|r| r.bounds.y0 < cutoff).collect();
+                    for (i, r) in regions.iter().enumerate() {
+                        let b = r.bounds;
+                        let c = r.clip;
+                        if b.x0 < c.x0 || b.y0 < c.y0 || b.x1 > c.x1 || b.y1 > c.y1 {
+                            issues.insert(format!("{mode}/{expanded}: clipped {} {:?} inside {:?}", r.label, b, c));
+                        }
+                        for other in &regions[..i] {
+                            let a = other.bounds;
+                            if b.x0.max(a.x0) < b.x1.min(a.x1) && b.y0.max(a.y0) < b.y1.min(a.y1) {
+                                issues.insert(format!("{mode}/{expanded}: {} overlaps {}", r.label, other.label));
+                            }
+                        }
+                        // Axis labels must also stay clear of the plot starting at x=53.
+                        if mode == "graph" && b.x0 == 10 && b.y0 >= 34 && b.x1 > 49 {
+                            issues.insert(format!("axis label overlaps plot: {}", r.label));
+                        }
+                    }
+                    let number = value.map(power::watts);
+                    let number = number.as_ref().map(|n| n.trim_end_matches(" W")).unwrap_or("--");
+                    let r = regions.iter().find(|r| r.label.as_str() == number && r.bounds.y0 < 30).unwrap();
+                    let unit = regions.iter().find(|r| r.label.as_str() == "W").unwrap();
+                    // Both focused modes keep the full value and unit six pixels from the tile edge.
+                    assert_eq!(unit.bounds.x1, if mode == "graph" { 134 } else { 248 });
+                    assert_eq!(r.bounds.x1 + 4, unit.bounds.x0);
+                    if mode == "graph" {
+                        let clock = regions.iter().find(|r| r.bounds.x0 >= 266 && r.label.as_str() == "23:59").unwrap();
+                        let device = regions.iter().find(|r| r.label.as_str() == "P110M").unwrap();
+                        let axis = regions.iter().find(|r| r.bounds.x0 == 10 && r.bounds.y0 >= 34).unwrap();
+                        assert_eq!(r.bounds.y1, clock.bounds.y1, "power value and clock must share a row");
+                        assert!(device.bounds.y0 >= r.bounds.y1.max(unit.bounds.y1) + 2);
+                        assert!(axis.bounds.y0 >= device.bounds.y1 + 2);
+                    }
+                }
+            }
+        }
+    }
+    assert!(issues.is_empty(), "{}", issues.into_iter().collect::<Vec<_>>().join("\n"));
+}
+
+#[test]
+fn power_focus_right_aligns_clock_date_and_weather_without_clipping() {
+    use crate::scenario::{PowerJson, Scenario};
+    use crate::ui::canvas::Canvas;
+    use crate::ui::screen::{self, Layout};
+    let bg = vec![0; PIXELS];
+    for mode in ["large", "graph"] {
+        for expanded in [false, true] {
+            for synced in [false, true] {
+                for weather_code in [None, Some(2), Some(56), Some(82), Some(99)] {
+                    for rain in [None, Some(0), Some(100)] {
+                        let mut sc = Scenario::default();
+                        sc.power_display = mode.into();
+                        sc.power = Some(PowerJson { milliwatts: Some(343300), status: "fresh".into(), age_secs: 0 });
+                        sc.status.expanded = expanded;
+                        sc.clock.as_mut().unwrap().month = 12;
+                        sc.clock.as_mut().unwrap().day = 31;
+                        if !synced { sc.clock = None; }
+                        if let Some(code) = weather_code {
+                            sc.weather.as_mut().unwrap().code = code;
+                            sc.weather.as_mut().unwrap().temperature = -99.9;
+                            sc.weather.as_mut().unwrap().rain_pct = rain;
+                        } else { sc.weather = None; }
+                        let text = sc.scroll_text();
+                        let view = sc.view(0, 0, &text);
+                        let mut pixels = vec![0; PIXELS];
+                        let mut c = Canvas::new(&mut pixels);
+                        c.audit_layout();
+                        screen::render(&mut c, &bg, 32, &view, Layout::Glass);
+                        let info: Vec<_> = c.draw_regions().iter().filter(|r| r.bounds.x0 > 254 && r.bounds.y0 < 61).collect();
+                        let content_left = info.iter().map(|r| r.bounds.x0).min().unwrap();
+                        for r in &info {
+                            assert_eq!(r.clip.x0, content_left, "unused space before the widest row");
+                            assert!(r.bounds.x0 >= r.clip.x0 && r.bounds.x1 <= 390, "{} {:?}", r.label, r.bounds);
+                            assert!(r.bounds.y1 <= r.clip.y1, "{} {:?}", r.label, r.bounds);
+                        }
+                        let date = info.iter().find(|r| r.bounds.y0 == 26).unwrap();
+                        assert_eq!(date.bounds.x1, 390);
+                        let clock_right = info.iter().filter(|r| r.bounds.y0 < 26).map(|r| r.bounds.x1).max().unwrap();
+                        assert_eq!(clock_right, 390);
+                        if weather_code.is_some() {
+                            let temp = info.iter().find(|r| r.label.as_str() == "-99.9°").unwrap();
+                            let rain_label = rain.map(|p| format!("{p}%")).unwrap_or_else(|| "--%".into());
+                            let pct = info.iter().find(|r| r.label.as_str() == rain_label).unwrap();
+                            assert_eq!(pct.bounds.x1, 385); // Five pixels of chip padding at the right.
+                            assert!(temp.bounds.x1 + 6 < pct.bounds.x0);
+                            for (i, a) in info.iter().enumerate() {
+                                for b in &info[..i] {
+                                    assert!(a.bounds.x0.max(b.bounds.x0) >= a.bounds.x1.min(b.bounds.x1)
+                                        || a.bounds.y0.max(b.bounds.y0) >= a.bounds.y1.min(b.bounds.y1),
+                                        "{} overlaps {}", a.label, b.label);
+                                }
+                            }
+                            if !expanded {
+                                let condition = info.iter().find(|r| r.bounds.y0 == 56).unwrap();
+                                assert_eq!(condition.bounds.x1, 390);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn graph_tiles_leave_the_central_120_pixels_as_background() {
+    use crate::scenario::{PowerJson, Scenario};
+    use crate::ui::canvas::Canvas;
+    use crate::ui::screen::{self, Layout};
+    let bg = vec![0x7bef; PIXELS];
+    for expanded in [false, true] {
+        let mut sc = Scenario::default();
+        sc.power_display = "graph".into();
+        sc.power = Some(PowerJson { milliwatts: Some(343300), status: "fresh".into(), age_secs: 0 });
+        sc.status.expanded = expanded;
+        let text = sc.scroll_text();
+        let view = sc.view(0, 0, &text);
+        let mut pixels = vec![0; PIXELS];
+        screen::render(&mut Canvas::new(&mut pixels), &bg, 32, &view, Layout::Glass);
+        for y in 0..if expanded { 61 } else { 74 } {
+            for x in 140..260 {
+                assert_eq!(pixels[y * WIDTH + x], bg[y * WIDTH + x], "central overlay at {x},{y}");
+            }
+        }
+        // The graph keeps its width; the right tile can shrink, leaving more background visible.
+        assert_ne!(pixels[40 * WIDTH + 139], bg[40 * WIDTH + 139]);
+        assert_ne!(pixels[40 * WIDTH + 395], bg[40 * WIDTH + 395]);
+    }
+}
+
+#[test]
+fn power_info_tile_follows_the_widest_visible_row_with_equal_padding() {
+    use crate::scenario::{PowerJson, Scenario};
+    use crate::ui::canvas::Canvas;
+    use crate::ui::screen::{self, Layout};
+    let bg = vec![0x7bef; PIXELS];
+    for mode in ["large", "graph"] {
+        for synced in [false, true] {
+            for weather in [None, Some((3, 21.4, Some(40))), Some((82, 0.0, Some(0))), Some((82, -99.9, Some(100)))] {
+                let mut left_edges = Vec::new();
+                for expanded in [false, true] {
+                    let mut sc = Scenario::default();
+                    sc.power_display = mode.into();
+                    sc.power = Some(PowerJson { milliwatts: Some(343300), status: "fresh".into(), age_secs: 0 });
+                    sc.status.expanded = expanded;
+                    if !synced { sc.clock = None; }
+                    if let Some((code, temperature, rain_pct)) = weather {
+                        let w = sc.weather.as_mut().unwrap();
+                        w.code = code;
+                        w.temperature = temperature;
+                        w.rain_pct = rain_pct;
+                    } else { sc.weather = None; }
+                    let text = sc.scroll_text();
+                    let view = sc.view(0, 0, &text);
+                    let mut pixels = vec![0; PIXELS];
+                    let mut c = Canvas::new(&mut pixels);
+                    c.audit_layout();
+                    screen::render(&mut c, &bg, 32, &view, Layout::Glass);
+                    let rows: Vec<_> = c.draw_regions().iter().filter(|r| r.bounds.x0 > 254 && r.bounds.y0 < 61).collect();
+                    let left = rows.iter().map(|r| r.bounds.x0).min().unwrap();
+                    assert!(rows.iter().all(|r| r.clip.x0 == left && r.bounds.x0 >= left && r.bounds.x1 <= 390));
+                    left_edges.push(left);
+                    if !expanded && weather == Some((82, 0.0, Some(0))) {
+                        // The long condition, rather than the narrower icon/temperature/rain row, sets the width.
+                        assert_eq!(rows.iter().find(|r| r.label.as_str() == "激しいにわか雨").unwrap().bounds.x0, left);
+                    }
+                    drop(c);
+                    let panel_left = left as usize - 6;
+                    for x in 254..panel_left {
+                        assert_eq!(pixels[40 * WIDTH + x], bg[40 * WIDTH + x], "padding outside the tile at {x}");
+                    }
+                    assert_ne!(pixels[40 * WIDTH + panel_left], bg[40 * WIDTH + panel_left]);
+                    assert_eq!(pixels[40 * WIDTH + panel_left], pixels[40 * WIDTH + 395]);
+                    assert_eq!(pixels[40 * WIDTH + 396], bg[40 * WIDTH + 396]);
+                }
+                if weather == Some((82, 0.0, Some(0))) {
+                    assert!(left_edges[1] > left_edges[0], "hidden condition must not keep the tile wide");
+                } else {
+                    assert_eq!(left_edges[0], left_edges[1]);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn aafont_tables_consistent() {
     for font in [&CLOCK, &MEDIUM, &SMALL] {
@@ -168,6 +489,24 @@ fn aafont_tables_consistent() {
         }
     }
     assert!(HEIGHT >= CLOCK.height as usize);
+}
+
+/// Numeric readouts need visible punctuation, not just an advance width for missing glyphs.
+#[test]
+fn numeric_fonts_render_decimal_points_and_minus_signs() {
+    use crate::ui::canvas::Canvas;
+    for font in [&CLOCK, &MEDIUM, &SMALL] {
+        for ch in "0123456789.-".chars() {
+            let glyph = font.glyph(ch).unwrap_or_else(|| panic!("missing numeric glyph: {ch}"));
+            assert!(glyph.alpha.iter().any(|&a| a != 0), "empty numeric glyph: {ch}");
+        }
+        for text in [".", "-"] {
+            let mut pixels = vec![0; PIXELS];
+            let mut canvas = Canvas::new(&mut pixels);
+            canvas.aa_text(font, text, 20, 10, 0xffff);
+            assert!(pixels.iter().any(|&p| p != 0), "invisible punctuation: {text}");
+        }
+    }
 }
 
 #[test]
@@ -244,6 +583,52 @@ fn looped_scroll_is_seamless_at_the_join() {
             for _ in 0..(3 * w) {
                 x = advance(&text, x, 1, area_w);
                 assert!(x > -w && x <= area_w);
+            }
+        }
+    }
+}
+
+#[test]
+fn loaned_drawing_pixels_are_fully_restored_for_all_layouts() {
+    use crate::{scenario::Scenario, ui::{canvas::Canvas, screen}};
+    let scenario = Scenario::default();
+    let bg: Vec<u16> = (0..PIXELS).map(|i| i as u16).collect();
+    let text = scenario.scroll_text();
+    let view = scenario.view(0, 0, &text);
+    for layout in [screen::Layout::Glass, screen::Layout::Dock, screen::Layout::Classic] {
+        let mut expected = vec![0; PIXELS];
+        screen::render(&mut Canvas::new(&mut expected), &bg, 32, &view, layout);
+        let mut loaned = expected.clone();
+        screen::draw_fetch_notice(&mut Canvas::new(&mut loaned));
+        // Fill the complete buffer with arbitrary RSS bytes, including invalid pixels.
+        loaned.fill(0xa5a5);
+        screen::render(&mut Canvas::new(&mut loaned), &bg, 32, &view, layout);
+        assert_eq!(expected, loaned, "{}", layout.name());
+    }
+}
+
+#[test]
+fn news_fetching_keeps_clock_and_scroll_fixed() {
+    use crate::{output, scenario::{Scenario, PowerJson, HistoryJson}, ui::screen};
+    let mut scenario = Scenario { news_fetching: true, power_now_secs: 300, ..Scenario::default() };
+    scenario.power = Some(PowerJson { milliwatts: Some(343300), status: "fresh".into(), age_secs: 0 });
+    scenario.power_history = (0..=300).step_by(5).map(|at_secs| HistoryJson { at_secs, milliwatts: Some(343300) }).collect();
+    let bg = vec![0x1234; PIXELS];
+    for mode in ["normal", "large", "graph"] {
+        scenario.power_display = mode.into();
+        for expanded in [false, true] {
+            scenario.status.expanded = expanded;
+            for minutes in crate::power::HISTORY_RANGES {
+                scenario.power_minutes = minutes;
+                for layout in [screen::Layout::Glass, screen::Layout::Dock, screen::Layout::Classic] {
+                    scenario.rotate = 0;
+                    let a = output::render_frame(&scenario, &bg, 32, layout, 0, 0);
+                    let b = output::render_frame(&scenario, &bg, 32, layout, 10, -200);
+                    assert_eq!(a, b);
+                    scenario.rotate = 180;
+                    let rotated = output::render_frame(&scenario, &bg, 32, layout, 10, -200);
+                    assert!(a.iter().eq(rotated.iter().rev()));
+                }
             }
         }
     }

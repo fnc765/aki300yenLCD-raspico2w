@@ -59,6 +59,8 @@ cargo test --release
 | シナリオ | 内容 |
 |---|---|
 | `default.json` | 平常時 (状態は小さな 1 行)。GIF は SUNSET → BOKEH の切り替え |
+| `rotate-180.json` | v0.6.2〜: 時計・天気・電力・流れる文字・背景を含む画面全体を180度回転 (`rotate: 180`、省略時は通常の向き) |
+| `power-large.json` / `power-graph.json` | v0.6.3〜: 大きい電力表示 / 推移グラフ。グラフの見本は5秒間隔のサンプル値と欠測区間を含む |
 | `boot.json` | 起動直後: 時刻・天気が未取得、写真なし (既定のグラデーション)、状態 3 行 |
 | `ota.json` | OTA のダウンロード中 (状態 3 行 + 進捗バー)、雪、氷点下 |
 | `error.json` | 天気の取得失敗 (`WX` が赤)、雷雨 |
@@ -68,6 +70,11 @@ cargo test --release
 ```jsonc
 {
   "layout": "glass",                         // glass / dock / classic (ticker.txt の layout=)
+  "power_display": "graph",                  // normal (既定) / large / graph
+  "power_minutes": 5,                        // 1 / 5 / 30 / 60 / 360 / 1440 分
+  "power": { "milliwatts": 343300, "status": "fresh", "age_secs": 0 }, // null = Matter 無効
+  "power_now_secs": 10,                      // 起動からの経過時間。履歴は NTP 時計を使わない
+  "power_history": [{ "at_secs": 0, "milliwatts": 310000 }, { "at_secs": 5, "milliwatts": null }, { "at_secs": 10, "milliwatts": 343300 }],
   "background": "../samples/SUNSET.BMP",     // シナリオのファイルからの相対パス。null で既定のグラデーション
   "next_background": "../samples/BOKEH.BMP", // GIF で切り替える先 (null なら切り替えなし)
   "bg_level": 32,                            // 背景の明るさ 0..32
@@ -100,6 +107,23 @@ cargo test --release
 ```
 
 天気の日本語はファームウェアと同じ表 (`src/ticker/weather.rs`) から、アイコンは天気コードと時刻 (18〜6 時は月) から決まります。
+電力履歴の集計も本体の `src/ticker/power.rs` を使う。`power_history` は経過時間順で指定し、
+`null` または測定の無いバケットを欠測として扱う。GIF では経過時間も進むため、新しい測定が無ければ右端に欠測が増える。
+
+## 文字と配置の検証
+
+画像の生成成功だけで確認を終えず、文字の欠け・はみ出し・重なり、数字と単位の中央揃え、余白を実際の PNG で確認する。
+大型電力表示・グラフは通常/詳細バーと全6期間、0W・4桁・負値・取得待ち・古い値、長い日付と天気、180度回転を確認する。
+不具合があれば配置またはサイズを直し、画像を再生成して確認する。
+
+```powershell
+cargo test --release --locked --target x86_64-pc-windows-msvc power_widgets_fit
+```
+
+この回帰テストは、Canvas がクリップする前の文字・アイコンの矩形を計測する。
+240通りの固定ウィジェットで、枠内への収まり・文字同士の重なり・電力値と W の中央揃え・縦軸とプロットの分離を検証する。
+計測はホストの `cfg(test)` 専用で、本体の RAM 使用量や描画時間には加わらない。
+意図して枠へ出入りする下部スクロールは、この固定ウィジェットの検証対象に含めない。
 
 ## 見本の背景 (`samples/`)
 
