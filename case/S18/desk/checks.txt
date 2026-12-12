@@ -1,0 +1,18 @@
+Bezel solid count 1 valid True mm3 11794.96
+Hood solid count 1 valid True mm3 24963.13
+Base solid count 1 valid True mm3 23501.74
+InverterCover solid count 1 valid True mm3 1932.19
+Flush mating strip verified
+case intersections []
+Illustrative exposed FFC path in mm, excluding both terminations 49.08
+checked envelopes []
+Bezel.stl [122.          34.40000153  14.60000038] 11.8 cm3
+Hood.stl [122.          34.40000153  61.97318268] 24.96 cm3
+Base.stl [122.          62.56904602  18.93811989] 23.5 cm3
+InverterCover.stl [106.30000305  12.75         1.60000002] 1.93 cm3
+External STEP 122.0 77.886 36.869 mm. Panel 122.0 34.4 mm.
+Uniform unpopulated case center of volume (mm) [-0.67, 37.49, 14.12]
+Support interval Y (mm) 15.431 78.0
+Projected height decrease vs R2 24.8 percent
+Area change vs R2 29.8 percent
+PASS

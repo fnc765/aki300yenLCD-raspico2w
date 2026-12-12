@@ -1,0 +1,20 @@
+Front 58124.0
+Rear 21853.1
+LCD_L 458.8
+LCD_R 458.8
+Inverter_cover 3182.1
+Pillar_1 347.4
+Pillar_2 347.4
+Pillar_3 347.4
+Pillar_4 347.4
+STL/Front.stl [132.          68.          35.59999847]
+STL/Rear.stl [132.          68.           9.19999981]
+STL/LCD_L.stl [ 9.55000019 23.60000038  2.5999999 ]
+STL/LCD_R.stl [ 9.55000019 23.60000038  2.5999999 ]
+STL/Inverter_cover.stl [99.        19.         2.4000001]
+STL/Pillar_print_4.stl [ 5.99865723  5.99932861 14.        ]
+PASS: CAD solids, STEP round trip, rigid envelope interferences, mounting coordinates, STL volumes.
+LCD_fit 6594.8
+USB_fit 11349.3
+FIT_ONLY/LCD_fit.stl [125.80000305  35.59999847  12.39999962] 6593.97912157818
+FIT_ONLY/USB_fit.stl [11.         68.         35.59999847] 11346.338609524058

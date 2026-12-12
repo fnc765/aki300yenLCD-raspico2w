@@ -1,0 +1,28 @@
+Bezel valid 21930.24 mm3
+Retainer valid 2408.23 mm3
+Back valid 16045.29 mm3
+InverterCap valid 6992.41 mm3
+PASS: 4 solids, no mutual interference
+PASS: S18 board holes, mounting heads, USB plug gauges and component envelopes
+Sweep checks []
+PASS: assembly sweep with 1.25 mm horizontal and 1.60 mm vertical offset
+PASS: SD path and 8 mm press gauge, lever travel and button access
+PASS: assembly sweeps, cross screws and cap screws
+PASS: trial FFC corridor, exposed run 47.35 mm
+PASS: partial lamp and input lead corridors, not complete harnesses
+PASS: four LCD lands, symmetric 99 x 25 aperture
+Bezel.stl [122.     45.857  12.5  ] mm 21.93 cm3
+Retainer.stl [122.   42.    1.5] mm 2.41 cm3
+Back.stl [122.   42.   25.2] mm 16.04 cm3
+InverterCap.stl [118.   16.4  11. ] mm 6.99 cm3
+PASS: component envelopes and 0.8 mm push to 21 mm withdrawal through socket
+S18_Tilt_R6.step solids 4 overall W,D,H 122.0 42.661 46.079
+S18_Layout_R6.step solids 24 overall W,D,H 122.0 42.661 46.079
+Bezel clearance above desk (mm) -0.0
+  contact patches [(44.0, 8.31, 93.2), (-44.0, 8.31, 93.2)]
+Retainer clearance above desk (mm) 2.623
+Back clearance above desk (mm) 0.452
+InverterCap clearance above desk (mm) -0.0
+  contact patches [(44.0, 35.12, 144.4), (-44.0, 35.12, 144.4)]
+Uniform empty shell centroid [-0.46, 19.84, 22.21] mm; tilt 8.0 degrees
+PASS

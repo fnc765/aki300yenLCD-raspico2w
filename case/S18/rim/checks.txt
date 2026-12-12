@@ -1,0 +1,35 @@
+Bezel valid 16928.85 mm3
+Carrier valid 1583.85 mm3
+Back valid 14716.04 mm3
+InverterCap valid 7205.07 mm3
+PASS: 4 solids, no mutual interference
+M3 1 seat 24.1 tip 12.1 beyond nut 0.55
+M3 2 seat 24.1 tip 12.1 beyond nut 0.55
+M3 3 seat 24.1 tip 12.1 beyond nut 0.55
+M3 4 seat 24.1 tip 12.1 beyond nut 0.55
+M3 5 seat 37.75 tip 25.75 beyond nut 0.5
+M3 6 seat 37.75 tip 25.75 beyond nut 0.5
+PASS: six M3x12 bolts, hex nuts, insertion and rear key access
+PASS: S18 board, USB plug gauges and component envelopes
+PASS: carrier insertion and slide samples
+Sweep checks []
+PASS: assembly sweep with 1.25 mm horizontal and 1.60 mm vertical offset
+PASS: SD path and 8 mm press gauge, lever travel and button access
+PASS: trial FFC corridor, exposed run 47.35 mm
+PASS: partial lamp and input lead corridors, not complete harnesses
+PASS: 4 LCD lands, 8 positive retainers and 2.20 mm rim, aperture 108.4 x 28.4
+Bezel.stl [122.     45.562  16.8  ] mm 16.93 cm3
+Carrier.stl [110.9  38.9   4. ] mm 1.58 cm3
+Back.stl [122.  42.  16.] mm 14.72 cm3
+InverterCap.stl [118.   16.4  11. ] mm 7.2 cm3
+PASS: component envelopes and 0.8 mm push to 21 mm withdrawal through socket
+S18_Rim_R7.step solids 4 overall W,D,H 122.0 43.657 45.077
+S18_Layout_R7.step solids 36 overall W,D,H 122.0 43.657 45.077
+Bezel clearance above desk (mm) -0.0
+  contact patches [(44.0, 11.11, 85.3), (-44.0, 11.11, 85.3)]
+Carrier clearance above desk (mm) 4.165
+Back clearance above desk (mm) 0.452
+InverterCap clearance above desk (mm) -0.0
+  contact patches [(44.0, 36.11, 144.4), (-44.0, 36.11, 144.4)]
+Uniform empty shell centroid [-0.28, 22.9, 20.89] mm; tilt 8.0 degrees
+PASS

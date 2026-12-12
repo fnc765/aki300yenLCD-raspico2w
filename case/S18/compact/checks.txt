@@ -1,0 +1,7 @@
+Front 12955.31 mm3
+Retainer 3997.12 mm3
+Back 20183.92 mm3
+Front.stl [122.          49.          11.60000038] mm 12.95 cm3
+Retainer.stl [122.          49.           1.60000002] mm 4.0 cm3
+Back.stl [122.          49.          17.79999924] mm 20.18 cm3
+PASS: 3 solids, STEP round trip, STL volumes, S18 NPTH alignment, estimated envelopes and insertion.

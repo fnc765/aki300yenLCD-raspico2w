@@ -1,0 +1,223 @@
+<div lang="ja" id="measure-r9">
+  <style>
+    #measure-r9 {
+      --paper:var(--background,Canvas);--ink:var(--foreground,CanvasText);
+      --soft:color-mix(in srgb,var(--ink) 76%,var(--paper));
+      --hair:color-mix(in srgb,var(--ink) 22%,var(--paper));
+      --outline:color-mix(in srgb,var(--ink) 55%,var(--paper));
+      --case:color-mix(in srgb,var(--ink) 9%,var(--paper));
+      --shade:color-mix(in srgb,var(--ink) 18%,var(--paper));
+      --accent9:var(--chart-2,light-dark(#007a72,#49d3bf));
+      --line9:color-mix(in srgb,var(--accent9) 80%,var(--ink));
+      --pcb9:color-mix(in srgb,var(--accent9) 29%,var(--paper));
+      --fine9:var(--font-size-base,14px);
+      color:var(--ink);font-family:var(--font-sans,system-ui,sans-serif);
+      font-variant-numeric:tabular-nums;container-type:inline-size;
+    }
+    #measure-r9 *{box-sizing:border-box}
+    #measure-r9 .line9,#measure-r9 .eq9{display:flex;align-items:center;gap:.45em;flex-wrap:wrap}
+    #measure-r9 .line9{justify-content:space-between;margin-bottom:.35em}
+    #measure-r9 .datum9{display:grid;gap:1.35em;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);align-items:center;padding:.75em 0;border-top:1px solid var(--hair)}
+    #measure-r9 .details9{display:grid;gap:.52em}
+    #measure-r9 .minor9{color:var(--soft)}
+    #measure-r9 .plate9{display:block;width:100%;max-width:405px;justify-self:center;overflow:visible}
+    #measure-r9 .plate9 text{fill:var(--ink);stroke:none;font-family:var(--font-sans,system-ui,sans-serif)}
+    #measure-r9 .structure9{stroke:var(--outline);fill:var(--case);stroke-linecap:round;stroke-linejoin:round}
+    #measure-r9 .rail9{stroke:var(--line9);stroke-width:1.45;fill:none;stroke-linejoin:round}
+    #measure-r9 .rail9 .jaw9{stroke-width:3.2;stroke-linecap:round}
+    #measure-r9 .rail9 .tip9{fill:var(--line9);stroke:none}
+    #measure-r9 .board9{fill:var(--pcb9);stroke:var(--line9)}
+    #measure-r9 .dim9{display:grid;grid-template-columns:minmax(0,1fr) 5.1em auto;align-items:center;gap:.5em;min-height:2.6em}
+    #measure-r9 .dim9 input{font:inherit;min-width:0;width:100%;color:inherit;background:transparent;border:1px solid var(--outline);border-radius:6px;padding:.38em .4em;text-align:right}
+    #measure-r9 .dim9 input:focus{outline:2px solid var(--line9);outline-offset:2px}
+    #measure-r9 .dim9 input:invalid{outline:2px solid var(--destructive,#c65a45)}
+    #measure-r9 .dim9 span:first-child{display:flex;align-items:baseline;gap:.45em}
+    #measure-r9 .letter9{color:var(--line9);font-weight:500;font-family:var(--font-mono,monospace)}
+    #measure-r9 .dim9:focus-within span:first-child{text-decoration:underline;text-decoration-color:var(--line9);text-underline-offset:.35em}
+    #measure-r9 .datum9:has(#r9-a:focus) .db9,#measure-r9 .datum9:has(#r9-b:focus) .da9{opacity:.38}
+    #measure-r9 .sum9{border-top:1px solid var(--hair);padding:.65em 0 0;display:flex;flex-wrap:wrap;align-items:baseline;gap:.5em 1em}
+    #measure-r9 output{font-family:var(--font-mono,monospace);user-select:all;overflow-wrap:anywhere}
+    @container (max-width:580px){
+      #measure-r9 .datum9{grid-template-columns:minmax(0,1fr);gap:.25em}
+      #measure-r9 .details9{gap:.22em}
+      #measure-r9 .plate9{max-width:350px}
+    }
+    @media(pointer:coarse){#measure-r9 .dim9 input{min-height:44px;font-size:1rem}}
+    #measure-r9 details{border-top:1px solid var(--hair);padding:.5em 0}
+    #measure-r9 summary{cursor:pointer;min-height:2em;display:list-item}
+    #measure-r9 details .datum9{border-top:0}
+    @media print{#measure-r9 .datum9{break-inside:avoid}}
+  </style>
+  <div class="line9"><span>R9　部品ごとの採寸位置</span><small class="minor9">単位 mm ・ 測る部分は拡大表示</small></div>
+  <div class="datum9">
+    <svg class="plate9" viewBox="0 0 330 148" role="img" aria-label="液晶の側面。Aは金属枠の前面から同じ金属枠の裏まで。Bは同じ前面から液晶裏の固定部品の最も出た先端まで。">
+      <g class="structure9">
+        <path d="M53 34H277V89H53Z"/>
+        <path d="M53 79H277V89H53Z" fill="var(--shade)"/>
+        <path d="M75 34H252V41H75Z" fill="var(--outline)"/>
+        <path d="M65 49h8v24h-8zM254 49h8v24h-8zM96 80v7h12v-7M210 80v7h12v-7" fill="var(--paper)"/>
+        <path d="M88 89v6h9v-6M234 89v6h9v-6"/>
+        <rect class="board9" x="76" y="95" width="178" height="8" rx="1"/>
+        <path d="M89 103h27v7H89zM131 103h11v6h-11zM147 103h11v6h-11zM204 103h32v14h-32z" fill="var(--shade)"/>
+        <path d="M164 104v6h28v-6M212 116v4M220 116v4M228 116v4" fill="none"/>
+      </g>
+      <text x="165" y="21" text-anchor="middle">表示面</text>
+      <text x="165" y="67" text-anchor="middle">液晶の金属枠</text>
+      <text x="150" y="136" text-anchor="middle">液晶裏の基板・突起</text>
+      <g class="rail9 da9">
+        <path d="M23 34H60M23 89H60M32 36V87"/>
+        <path class="jaw9" d="M53 34H68M53 89H68"/>
+        <path class="tip9" d="M32 34l-4 9h8zM32 89l-4-9h8z"/>
+        <text x="10" y="66">A</text>
+      </g>
+      <g class="rail9 db9">
+        <path d="M271 34H307M220 120H307M298 36V118"/>
+        <path class="jaw9" d="M260 34H277M210 120H230"/>
+        <path class="tip9" d="M298 34l-4 9h8zM298 120l-4-9h8z"/>
+        <text x="311" y="82">B</text>
+      </g>
+    </svg>
+    <div class="details9">
+      <label class="dim9"><span><b class="letter9">A</b>金属枠だけの厚さ</span><input id="r9-a" class="form-control" inputmode="decimal" type="number" min="0.01" max="50" step="any" aria-label="A 金属枠の厚さ ミリ"><span>mm</span></label>
+      <label class="dim9"><span><b class="letter9">B</b>液晶裏の突起までの総厚</span><input id="r9-b" class="form-control" inputmode="decimal" type="number" min="0.01" max="50" step="any" aria-label="B 液晶全体の厚さ ミリ"><span>mm</span></label>
+      <small class="minor9">銀色の縁が基準（仮 A 9.0、B 12.0）。画面を挟まない。B は液晶側の基板・はんだを含み、S18と曲がる配線は除外。</small>
+    </div>
+  </div>
+  <div class="datum9">
+    <svg class="plate9" viewBox="0 0 330 149" role="img" aria-label="液晶の裏面。上下の外縁から裏基板の手前まで、押さえ4か所で平らな金属面の露出幅の最小値を測る。">
+      <text x="165" y="17" text-anchor="middle">液晶裏面　上がボタン側</text>
+      <g class="structure9">
+        <rect x="49" y="28" width="232" height="95" rx="2"/>
+        <rect x="55" y="51" width="220" height="49" rx="1" class="board9"/>
+        <path d="M66 57h26v36H66zM239 64h26v23h-26zM98 59h10v8H98zM98 72h10v8H98zM98 85h10v8H98zM211 88h16V65h-16z" fill="var(--shade)"/>
+        <path d="M151 93h28v6h-28z" fill="var(--case)"/>
+        <path d="M114 32h13v13h-13zM208 32h19v13h-19zM104 105h16v13h-16zM229 105h15v13h-15z" fill="var(--line9)" stroke="none"/>
+      </g>
+      <text x="160" y="80" text-anchor="middle">液晶裏の基板</text>
+      <g class="rail9">
+        <path d="M60 28H25M59 51H25M33 31V48M271 100H306M275 123H306M297 103V120"/>
+        <path class="tip9" d="M33 28l-3 7h6zM33 51l-3-7h6zM297 100l-3 7h6zM297 123l-3-7h6z"/>
+        <text x="10" y="45">C</text><text x="310" y="116">C</text>
+      </g>
+      <text x="165" y="143" text-anchor="middle">色の付いた4か所が押さえ位置</text>
+    </svg>
+    <div class="details9">
+      <label class="dim9"><span><b class="letter9">C</b>裏の金属縁の幅</span><input id="r9-c" class="form-control" inputmode="decimal" type="number" min="0" max="30" step="any" aria-label="C 液晶裏面の金属縁の最小幅 ミリ"><span>mm</span></label>
+      <small class="minor9">外縁から裏基板・突起までの平らな幅。上下4か所で一番狭い値。中央に置くと、受けは外縁から1.45 mm内側まで届きます。</small>
+    </div>
+  </div>
+  <div class="datum9">
+    <svg class="plate9" viewBox="0 0 330 134" role="img" aria-label="S18の横から見た図。Pは主基板の部品面から最も高い部品の先までの垂直距離。基板の厚さは含めない。">
+      <g class="structure9">
+        <path class="board9" d="M22 95H273V105H22Z"/>
+        <path d="M32 105v7m9-7v9m13-9v6m39-6v7m13-7v8m48-8v6m21-6v9m33-9v5m27-5v5"/>
+        <path d="M38 95V60h34v35Z" fill="var(--pcb9)"/>
+        <path d="M41 60V50h28v10zM48 50v-4h14v4zM54 46v4"/>
+        <path d="M82 95V69h25v26ZM210 95V75h44v20ZM227 78h33v13h-33z"/>
+        <path d="M121 95h76V41h-76a4 27 0 0 0 0 54Z" fill="var(--shade)"/>
+        <ellipse cx="197" cy="68" rx="6" ry="27" fill="var(--case)"/>
+        <path d="M132 41v54m5-54v54M193 57l8 22m0-22l-8 22"/>
+      </g>
+      <text x="54" y="29" text-anchor="middle">半固定抵抗</text>
+      <text x="166" y="29" text-anchor="middle">電解コンデンサ</text>
+      <text x="165" y="73" text-anchor="middle">C6</text>
+      <text x="148" y="129" text-anchor="middle">S18 主基板</text>
+      <g class="rail9">
+        <path d="M180 41H306M265 95H306M297 44V92"/>
+        <path class="jaw9" d="M171 41H193M256 95H273"/>
+        <path class="tip9" d="M297 41l-4 9h8zM297 95l-4-9h8z"/>
+        <text x="310" y="73">P</text>
+      </g>
+    </svg>
+    <div class="details9">
+      <label class="dim9"><span><b class="letter9">P</b>S18の一番高い部品</span><input id="r9-p" class="form-control" inputmode="decimal" type="number" min="0.01" max="50" step="any" aria-label="P 基板表面から最も高い部品まで ミリ"><span>mm</span></label>
+      <small class="minor9">緑の基板の表面から部品の頂点まで（仮 9.5）。半固定抵抗と横置きコンデンサは高い方だけ。基板厚は除外。</small>
+    </div>
+  </div>
+  <div class="datum9">
+    <svg class="plate9" viewBox="0 0 330 122" role="img" aria-label="インバーターを横から見た図。Hは固定された絶縁と基板の両側の部品やはんだを含めた最大の厚み。自由に曲がるコードは除く。">
+      <g class="structure9">
+        <path d="M32 61Q19 61 9 41M32 68Q15 68 8 50M254 51h14q10 0 17-18" fill="none" stroke-width="2.6"/>
+        <rect class="board9" x="37" y="76" width="213" height="7" rx="1"/>
+        <path d="M56 76V43h21v33ZM86 76V33h67v43ZM157 76V54h18v22ZM183 76V41h22v35Z" fill="var(--shade)"/>
+        <path d="M101 37v35m6-35v35m6-35v35m6-35v35m6-35v35m6-35v35m6-35v35"/>
+        <path d="M214 76V38h29v38ZM233 42h29v20h-29z"/>
+        <path d="M35 41q3-12 19-12h36v60H49q-14 0-14-12Z" fill="var(--case)"/>
+        <path d="M45 32l-5 50m19-53-5 60m19-60-5 60m19-60-5 60" stroke="var(--hair)"/>
+        <path d="M101 83l5 6h7l5-6m44 0 4 6h7l4-6m44 0 4 6h7l4-6"/>
+      </g>
+      <text x="64" y="18" text-anchor="middle">絶縁材</text>
+      <text x="151" y="112" text-anchor="middle">インバーター</text>
+      <g class="rail9">
+        <path d="M81 29H306M225 89H306M297 31V87"/>
+        <path class="jaw9" d="M58 29H89M220 89H235"/>
+        <path class="tip9" d="M297 29l-4 9h8zM297 89l-4-9h8z"/>
+        <text x="310" y="64">H</text>
+      </g>
+    </svg>
+    <div class="details9">
+      <label class="dim9"><span><b class="letter9">H</b>絶縁込みの最大厚さ</span><input id="r9-h" class="form-control" inputmode="decimal" type="number" min="0.01" max="50" step="any" aria-label="H インバーターの最大厚さ ミリ"><span>mm</span></label>
+      <small class="minor9">電源を切り離し、絶縁材を剥がさず表裏の突起を含める。K-G00-500-A11 の公称 L × W × H は 95 × 8 × 8.5。</small>
+    </div>
+  </div>
+  <details>
+    <summary>端が太いときの L・W と、操作部の確認位置</summary>
+    <div class="datum9">
+      <svg class="plate9" viewBox="0 0 330 120" role="img" aria-label="インバーター上面図。固定部の長さLと短辺の最大幅W。ケーブルと着脱式のプラグは別。">
+        <g class="structure9">
+          <rect class="board9" x="35" y="45" width="237" height="40" rx="1"/>
+          <path d="M35 70Q16 67 6 91M35 62Q16 57 7 43M270 61h15q16 0 20-22" fill="none" stroke-width="3"/>
+          <rect x="35" y="45" width="48" height="40" rx="4"/>
+          <path d="M46 45l-6 40m18-40-6 40m18-40-6 40"/>
+          <path d="M98 53h62v24H98zM170 54h14v20h-14zM236 52h33v26h-33z"/>
+          <circle cx="209" cy="65" r="12"/>
+        </g>
+        <g class="rail9">
+          <path d="M35 43V20M272 43V20M35 26H272M273 45H301M273 85H301M297 45V85"/>
+          <path class="tip9" d="M35 26l8 4v-8zM272 26l-8 4v-8zM297 45l-4 8h8zM297 85l-4-8h8z"/>
+          <text x="154" y="17" text-anchor="middle">L</text><text x="310" y="70">W</text>
+        </g>
+        <text x="157" y="107" text-anchor="middle">インバーター上面</text>
+      </svg>
+      <div class="details9">
+        <label class="dim9"><span><b class="letter9">L</b>長さ</span><input id="r9-l" class="form-control" inputmode="decimal" type="number" min="1" max="200" step="any" aria-label="L インバーターの長さ ミリ"><span>mm</span></label>
+        <label class="dim9"><span><b class="letter9">W</b>幅</span><input id="r9-w" class="form-control" inputmode="decimal" type="number" min="0.01" max="40" step="any" aria-label="W インバーターの幅 ミリ"><span>mm</span></label>
+        <small class="minor9">カバー内の止めの間は96.7、内幅9.6。線と着脱プラグは別に確認。</small>
+      </div>
+    </div>
+    <div class="datum9">
+      <svg class="plate9" viewBox="0 0 330 136" role="img" aria-label="赤ボタンは押さずに基板上端から先端まで。背面スイッチは基板表面からつまみの先端まで。">
+        <g class="structure9">
+          <path class="board9" d="M12 54h117v51H12zM187 92h125v13H187z"/>
+          <path d="M42 43h49v48H42zM49 51h35v32H49zM56 22h20v21H56zM199 54h65v38h-65zM217 25h15v29h-15z"/>
+          <path d="M56 22h20v21H56zM217 25h15v29h-15z" fill="var(--line9)"/>
+        </g>
+        <g class="rail9">
+          <path d="M77 22h72M130 54h19M142 22v32M233 25h66M292 25v67"/>
+          <path class="tip9" d="M142 22l-4 8h8zM142 54l-4-8h8zM292 25l-4 8h8zM292 92l-4-8h8z"/>
+          <text x="114" y="16" text-anchor="middle">仮 1.75</text><text x="269" y="18" text-anchor="middle">仮 7.8</text>
+        </g>
+        <text x="79" y="126" text-anchor="middle">上ボタン・基板正対</text><text x="247" y="126" text-anchor="middle">背面スイッチ・側面</text>
+      </svg>
+      <div class="details9">
+        <span>キャップを付ける前の操作部</span>
+        <small class="minor9">赤ボタンは押さずに基板の上端から先端まで。スイッチは部品がある面からつまみの先まで。いずれも電源を外して確認。</small>
+      </div>
+    </div>
+  </details>
+  <div class="sum9"><span>採寸メモ</span><output id="r9-memo" aria-live="polite">A —　B —　C —　P —　H —　mm</output></div>
+  <script>
+  (()=>{
+    const root=document.getElementById('measure-r9');
+    const fields=Array.from(root.querySelectorAll('input'));
+    const memo=root.querySelector('output');
+    function update() {
+      const [a,b]=fields.map(f=>f.valueAsNumber);
+      const invalid=fields.some(f=>!f.validity.valid);
+      memo.textContent=invalid?'0 より大きい実測値を mm で入力':b<a?'B は A を含む総厚です。基準面を確認してください。':fields.filter(f=>f.value||!['r9-l','r9-w'].includes(f.id)).map((f,i)=>f.id.slice(-1).toUpperCase()+' '+(f.value||'—')).join('　')+'　mm';
+    }
+    fields.forEach(f=>f.addEventListener('input',update));
+    update();
+  })();
+  </script>
+</div>

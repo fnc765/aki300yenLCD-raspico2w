@@ -1,0 +1,17 @@
+Bezel valid 10667.38 mm3
+Foot valid 5894.64 mm3
+Retainer valid 3539.01 mm3
+Back valid 18560.5 mm3
+PASS: 4 solids, no mutual interference
+PASS: S18 board holes, mounting heads, USB plug gauges and component envelopes
+PASS: insertion and rear screw paths
+PASS: trial FFC corridor, exposed run 45.26 mm
+PASS: lamp exit and input lead openings
+Bezel.stl [122.   34.4  12.8] mm 10.67 cm3
+Foot.stl [122.  12.  11.] mm 5.89 cm3
+Retainer.stl [122.   46.4   1.6] mm 3.54 cm3
+Back.stl [122.   46.4  16.6] mm 18.56 cm3
+S18_Slim_R4.step solids 4 overall W,D,H 122.0 31.0 46.4
+S18_Layout_R4.step solids 17 overall W,D,H 122.0 31.0 46.4
+Empty uniform-shell centroid X,Y,Z [-0.58, 16.39, 21.84] mm; supporting depth 2.25..30.55 mm
+PASS

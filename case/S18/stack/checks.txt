@@ -1,0 +1,18 @@
+Bezel valid 21079.61 mm3
+Retainer valid 2504.28 mm3
+Back valid 15733.22 mm3
+InverterCap valid 6122.0 mm3
+PASS: 4 solids, no mutual interference
+PASS: S18 board holes, mounting heads, USB plug gauges and component envelopes
+PASS: assembly sweeps, cross screws and cap screws
+PASS: trial FFC corridor, exposed run 47.35 mm
+PASS: partial lamp and input lead corridors, not complete harnesses
+PASS: four LCD lands, symmetric 99 x 25 aperture
+Bezel.stl [122.   42.   12.5] mm 21.08 cm3
+Retainer.stl [122.   42.    1.5] mm 2.5 cm3
+Back.stl [122.   42.   25.2] mm 15.73 cm3
+InverterCap.stl [118.   12.6  11. ] mm 6.12 cm3
+S18_Stack_R5.step solids 4 overall W,D,H 122.0 41.0 42.0
+S18_Layout_R5.step solids 17 overall W,D,H 122.0 41.0 42.0
+Empty uniform-shell centroid X,Y,Z [-0.04, 17.1, 21.06] mm; supporting depth 0.6..29.6 mm
+PASS
