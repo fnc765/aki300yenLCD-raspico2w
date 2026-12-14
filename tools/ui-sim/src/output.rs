@@ -112,9 +112,17 @@ pub fn render_frame(sc: &Scenario, bg: &[u16], bg_level: u8, layout: Layout, ext
     let mut view = sc.view(extra_secs, scroll_x, &text);
     let mut history = crate::power::PowerHistory::new();
     let mut trend = crate::power::PowerTrend::new();
+    let mut energy = crate::power::PowerEnergy::new();
+    for span in &sc.power_spans {
+        for t in (span.from_secs..span.to_secs).step_by(5) { history.record(t, span.milliwatts); }
+    }
     for sample in &sc.power_history { history.record(sample.at_secs, sample.milliwatts); }
-    history.plot(sc.power_now_secs + u64::from(extra_secs), sc.power_minutes, &mut trend);
+    let now = sc.power_now_secs + u64::from(extra_secs);
+    history.plot(now, sc.power_minutes, &mut trend);
+    let price = crate::power::parse_price(&sc.power_price).unwrap_or(crate::power::DEFAULT_PRICE_CENTIYEN);
+    history.energy(now, price, &mut energy);
     view.power_trend = Some(&trend);
+    view.power_energy = Some(&energy);
     screen::render(&mut canvas, bg, bg_level, &view, layout);
     if sc.rotate == 180 {
         let mut rotated = vec![0u16; PIXELS];

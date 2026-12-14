@@ -1,0 +1,12 @@
+{
+  "power_display": "cost",
+  "power": {"milliwatts": 343336, "status": "fresh"},
+  "power_price": "29.84",
+  "power_now_secs": 11520,
+  "power_spans": [
+    {"from_secs": 0, "to_secs": 11521, "milliwatts": 343300}
+  ],
+  "background": "../samples/SUNSET.BMP",
+  "message": "起動から24時間たつまでは、計測した時間ぶんを表示します。",
+  "status": {"version": "v0.6.4"}
+}

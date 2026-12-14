@@ -113,6 +113,18 @@ header.top h1 small { color: var(--muted); font-weight: 500; font-size: 14px; ma
 .lcd.power-focus .weather-icon { display: block; width: 3.75cqw; height: 3.75cqw; flex: none; }
 .lcd.power-focus .rain { display: inline-flex; align-items: center; gap: .75cqw; padding: .25cqw 1.25cqw; border-radius: 2cqw; background: rgba(101,236,230,.22); color: #65ece6; font: 2.8cqw/1 var(--mono); }
 .lcd.power-focus .rain::before { content: ''; width: 1.25cqw; height: 2cqw; background: currentColor; clip-path: polygon(50% 0, 100% 65%, 90% 85%, 50% 100%, 10% 85%, 0 65%); }
+.lcd .cost { display: none; }
+.lcd.power-cost .power { display: none; }
+.lcd.power-cost .cost { display: block; position: absolute; left: 1%; top: 4.2%; width: 62.5%; height: 17cqw; border-radius: 1cqw; background: rgba(8,12,22,.55); border: 1px solid rgba(255,255,255,.14); color: var(--soft); white-space: nowrap; }
+.lcd.power-cost .cost small { position: absolute; left: 1.75cqw; top: .75cqw; font-size: 3.5cqw; }
+.lcd.power-cost .cost-kwh { position: absolute; left: 1.75cqw; top: 6cqw; font-size: 3.5cqw; color: #ecf0f8; }
+.lcd.power-cost .cost-price { position: absolute; left: 1.75cqw; top: 10.75cqw; font-size: 3.5cqw; color: var(--muted); }
+.lcd.power-cost .cost-value { position: absolute; right: 1.5cqw; top: 5cqw; font-size: 8.4cqw; line-height: 1; color: #ffb048; }
+.lcd.power-cost .cost-unit { margin-left: .75cqw; font-size: 3.5cqw; }
+.lcd.details.power-cost .cost { height: 13.75cqw; }
+.lcd.details.power-cost .cost-value { font-size: 4.6cqw; top: 6.5cqw; }
+.lcd.details.power-cost .cost-kwh { top: 5.5cqw; }
+.lcd.details.power-cost .cost-price { top: 9.5cqw; }
 .lcd.power-graph .power { width: 34%; font-size: 4.25cqw; }
 .lcd.power-graph .power-number { font-weight: 600; }
 .lcd.power-graph .power-value { top: .75cqw; }
@@ -303,6 +315,7 @@ ul.results button span { color: var(--muted); font: 12px var(--mono); }
       </div>
       <div class="band"><span id="lcd-band">流れる文字</span><div class="status-detail"><span id="lcd-status-jobs">Wi-Fi | NTP | WX | MSG</span><span id="lcd-status-ident">ticker</span><span id="lcd-status-ota">OTA</span></div></div>
       <div class="power"><small>P110M</small><span class="power-value"><span class="power-number">343.3</span><span class="power-unit">W</span></span></div>
+      <div class="cost"><small>直近24時間の電気代</small><span class="cost-kwh">4.364 kWh</span><span class="cost-price" id="lcd-cost-price">単価31円/kWh</span><span class="cost-value"><span id="lcd-cost-yen">135.3</span><span class="cost-unit">円</span></span></div>
       <svg class="power-trend" viewBox="0 0 165 28" preserveAspectRatio="none" aria-label="電力グラフの見本"><path d="M0 27H165 M0 1H165 M0 14H165" stroke="#657080" stroke-width=".5" fill="none"/><path d="M0 22H12V18H26V20H41V7H58V10H72V15H86V4H104V12H120V8H140V16H165" fill="none" stroke="#65ece6" stroke-width="1"/></svg>
       <div class="power-axis high">520.0</div><div class="power-axis low">0.0</div>
       <div class="power-range"><span id="lcd-power-range">5分</span><span>現在 →</span></div>
@@ -406,6 +419,7 @@ ul.results button span { color: var(--muted); font: 12px var(--mono); }
               <option value="normal">通常</option>
               <option value="large">大きく</option>
               <option value="graph">大きく＋グラフ</option>
+              <option value="cost">直近24時間の電気代</option>
             </select>
           </label>
           <label class="field">グラフ期間
@@ -415,7 +429,10 @@ ul.results button span { color: var(--muted); font: 12px var(--mono); }
               <option value="360">6時間</option><option value="1440">24時間</option>
             </select>
           </label>
-          <p class="hint">大きく表示すると、時計・天気は右側へ移ります。履歴は起動中に蓄積し、再起動で消えます。短い期間は5秒、6・24時間は2分の集計値です。画面の見本の電力・グラフはサンプル値です。</p>
+          <label class="field">電気代の単価 (円/kWh)
+            <input type="text" id="f-power_price" inputmode="decimal" autocomplete="off" placeholder="31">
+          </label>
+          <p class="hint">大きく表示すると、時計・天気は右側へ移ります。履歴は起動中に蓄積し、再起動で消えます。短い期間は5秒、6・24時間は2分の集計値です。電気代は2分の集計値から直近24時間の電力量を出して単価を掛けたもので、起動から24時間たつまでは計測した時間ぶんだけを表示します。単価は小数2桁まで (0.01〜999.99)、既定は31円です。画面の見本の電力・グラフ・電気代はサンプル値です。</p>
           <label class="field">写真の切り替え間隔
             <select id="f-slide">
               <option value="0">切り替えない</option>
@@ -691,7 +708,7 @@ let files = [];      // SD の BMP [{name,size}]
 let photoState = []; // 並び [{name,size,use}]
 let photosLoaded = false;
 
-const FIELDS = ['place', 'lat', 'lon', 'tz', 'layout', 'rotate', 'power_display', 'power_minutes', 'slide', 'status', 'scroll', 'message', 'message_url', 'images', 'show_settings'];
+const FIELDS = ['place', 'lat', 'lon', 'tz', 'layout', 'rotate', 'power_display', 'power_minutes', 'power_price', 'slide', 'status', 'scroll', 'message', 'message_url', 'images', 'show_settings'];
 
 function current() {
   const radio = (n) => (document.querySelector(`input[name=${n}]:checked`) || {}).value;
@@ -705,6 +722,7 @@ function current() {
     rotate: $('f-rotate').value,
     power_display: $('f-power_display').value,
     power_minutes: $('f-power_minutes').value,
+    power_price: priceValue($('f-power_price').value),
     slide: $('f-slide').value,
     status: radio('status'),
     scroll: $('f-scroll').value,
@@ -726,6 +744,7 @@ function base() {
     rotate: String(b.rotate || 0),
     power_display: b.power_display || 'normal',
     power_minutes: String(b.power_minutes || 5),
+    power_price: String(b.power_price || '31'),
     slide: String(b.slide),
     status: b.status,
     scroll: String(b.scroll),
@@ -781,6 +800,7 @@ function fillForm(s) {
   $('f-rotate').value = String(s.rotate || 0);
   $('f-power_display').value = s.power_display || 'normal';
   $('f-power_minutes').value = String(s.power_minutes || 5);
+  $('f-power_price').value = String(s.power_price || '31');
   $('f-slide').value = String(s.slide);
   if (!$('f-slide').value) {
     const o = document.createElement('option');
@@ -811,7 +831,7 @@ function refreshUi() {
   $('c-message').classList.toggle('over', mb > 512);
   const d = diff();
   const n = Object.keys(d).length;
-  const map = { place: 'f-place', lat: 'f-lat', lon: 'f-lon', tz: 'f-tz', rotate: 'f-rotate', power_display: 'f-power_display', power_minutes: 'f-power_minutes', slide: 'f-slide', message: 'f-message', message_url: 'f-message_url' };
+  const map = { place: 'f-place', lat: 'f-lat', lon: 'f-lon', tz: 'f-tz', rotate: 'f-rotate', power_display: 'f-power_display', power_minutes: 'f-power_minutes', power_price: 'f-power_price', slide: 'f-slide', message: 'f-message', message_url: 'f-message_url' };
   for (const [k, id] of Object.entries(map)) $(id).classList.toggle('changed', k in d);
   $('save-msg').innerHTML = n ? `<b>未保存の変更 ${n} 件</b> (${Object.keys(d).map(labelOf).join('、')})` : '変更はありません';
   $('btn-save').disabled = !n;
@@ -822,7 +842,18 @@ function refreshUi() {
 function labelOf(k) {
   if (k === 'power_display') return '電力表示';
   if (k === 'power_minutes') return 'グラフ期間';
+  if (k === 'power_price') return '電気代の単価';
   return { place: '地名', lat: '緯度', lon: '経度', tz: '時差', layout: '画面構成', rotate: '画面の向き', slide: '切り替え間隔', status: '状態表示', scroll: '速さ', message: '文字', message_url: 'URL', images: '写真の並び', show_settings: '設定 URL の表示' }[k] || k;
+}
+
+/** 単価の書き方は ticker.txt の power_price と同じ (整数 3 桁まで + 小数 2 桁まで、0.01〜999.99) */
+function priceOk(v) {
+  return /^\d{1,3}(\.\d{1,2})?$/.test(v) && Number(v) >= 0.01 && Number(v) <= 999.99;
+}
+/** 31.50 → 31.5 のように短くそろえる (変更の有無を正しく数えるため)。正しくなければそのまま */
+function priceValue(raw) {
+  const v = raw.trim();
+  return priceOk(v) ? String(Math.round(Number(v) * 100) / 100) : v;
 }
 
 function validate(c) {
@@ -836,6 +867,7 @@ function validate(c) {
   if (bytes(c.message) > 512) return '流れる文字が長すぎます (512 バイトまで)';
   if (!$('m-local').checked && !/^https?:\/\//.test(c.message_url)) return 'URL は http:// か https:// で始めてください';
   if (c.message_url.includes('#')) return 'URL に # は使えません';
+  if (!priceOk(c.power_price)) return '電気代の単価は 0.01〜999.99 の数で、小数は 2 桁までです (例: 31 / 29.84)';
   return '';
 }
 
@@ -1192,7 +1224,14 @@ $('crop-ok').addEventListener('click', async () => {
 function paintLcd() {
   const c = loaded ? current() : null;
   const lcd = $('lcd');
-  if (c) lcd.className = (c.power_display === 'normal' ? 'lcd ' + c.layout : 'lcd glass power-focus' + (c.power_display === 'graph' ? ' power-graph' : '')) + (c.status === 'full' ? ' details' : '');
+  if (c) lcd.className = (c.power_display === 'normal' ? 'lcd ' + c.layout : 'lcd glass power-focus' + (c.power_display === 'graph' ? ' power-graph' : '') + (c.power_display === 'cost' ? ' power-cost' : '')) + (c.status === 'full' ? ' details' : '');
+  if (c) {
+    // 見本の電力量 4.364 kWh に今の単価を掛ける (LCD と同じ丸め: 1,000 円未満は小数 1 桁)
+    const price = priceOk(c.power_price) ? Number(c.power_price) : 31;
+    const yen = 4.364 * price;
+    $('lcd-cost-yen').textContent = Math.abs(yen) < 1000 ? yen.toFixed(1) : String(Math.round(yen));
+    $('lcd-cost-price').textContent = `単価${priceOk(c.power_price) ? c.power_price : '31'}円/kWh`;
+  }
   $('lcd-power-range').textContent = $('f-power_minutes').selectedOptions[0]?.textContent || '5分';
   lcd.style.transform = c && c.rotate === '180' ? 'rotate(180deg)' : '';
   const ctx = $('lcd-bg').getContext('2d');

@@ -94,6 +94,30 @@ mod tests {
     }
 
     #[test]
+    fn cost_display_and_unit_price_save_without_resetting_other_settings() {
+        let (cfg, _) = config::TickerConfig::parse(b"rotate=180\n");
+        assert_eq!(cfg.power_price_centiyen, power::DEFAULT_PRICE_CENTIYEN);
+        let (cfg, any) = config::TickerConfig::parse(b"power_display=cost\npower_price=29.84  # tokyo\nrotate=180\n");
+        assert!(any);
+        assert_eq!(cfg.power_display, power::PowerDisplay::Cost);
+        assert_eq!(cfg.power_price_centiyen, 2984);
+        assert!(cfg.rotate_180);
+        assert!(config::valid_value("power_display", "cost"));
+        for ok in ["31", "31.5", "29.84", "0.01", "999.99"] { assert!(config::valid_value("power_price", ok), "{ok}"); }
+        for bad in ["", "0", "1000", "-1", "31.555", "31yen", "3,100"] { assert!(!config::valid_value("power_price", bad), "{bad}"); }
+        // A bad value keeps the default instead of zeroing the cost.
+        let (cfg, _) = config::TickerConfig::parse(b"power_price=free\n");
+        assert_eq!(cfg.power_price_centiyen, power::DEFAULT_PRICE_CENTIYEN);
+        let mut out = [0u8; config::CONFIG_MAX];
+        let n = config::rewrite(b"# keep\npower_price=31 # note\nmessage=hi\n", &[("power_price", Some("27.5")), ("power_display", Some("cost"))], &mut out).unwrap();
+        let text = core::str::from_utf8(&out[..n]).unwrap();
+        assert!(text.contains("power_price=27.5 # note\n") && text.contains("# keep\n"));
+        let (cfg, _) = config::TickerConfig::parse(&out[..n]);
+        assert_eq!((cfg.power_price_centiyen, cfg.power_display), (2750, power::PowerDisplay::Cost));
+        assert!(cfg.local_message);
+    }
+
+    #[test]
     fn civil_known_epochs() {
         // 1970-01-01 (木)
         let dt = civil::from_unix(0, 0);

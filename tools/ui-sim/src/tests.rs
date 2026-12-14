@@ -35,7 +35,7 @@ fn power_focus_preserves_status_band_and_rotates_large_and_graph_views() {
         sc.status.expanded = expanded;
         sc.power_display = "normal".into();
         let normal = crate::output::render_frame(&sc, &bg, 32, Layout::Glass, 0, 0);
-        for mode in ["large", "graph"] {
+        for mode in ["large", "graph", "cost"] {
             sc.power_display = mode.into();
             for minutes in crate::power::HISTORY_RANGES {
                 sc.power_minutes = minutes;
@@ -313,7 +313,7 @@ fn power_focus_right_aligns_clock_date_and_weather_without_clipping() {
     use crate::ui::canvas::Canvas;
     use crate::ui::screen::{self, Layout};
     let bg = vec![0; PIXELS];
-    for mode in ["large", "graph"] {
+    for mode in ["large", "graph", "cost"] {
         for expanded in [false, true] {
             for synced in [false, true] {
                 for weather_code in [None, Some(2), Some(56), Some(82), Some(99)] {
@@ -404,7 +404,7 @@ fn power_info_tile_follows_the_widest_visible_row_with_equal_padding() {
     use crate::ui::canvas::Canvas;
     use crate::ui::screen::{self, Layout};
     let bg = vec![0x7bef; PIXELS];
-    for mode in ["large", "graph"] {
+    for mode in ["large", "graph", "cost"] {
         for synced in [false, true] {
             for weather in [None, Some((3, 21.4, Some(40))), Some((82, 0.0, Some(0))), Some((82, -99.9, Some(100)))] {
                 let mut left_edges = Vec::new();
@@ -563,4 +563,69 @@ fn looped_scroll_is_seamless_at_the_join() {
             }
         }
     }
+}
+
+/// The 24-hour cost tile keeps its title, kWh, unit price and yen amount inside the tile and apart,
+/// from no data through partial days to extreme or negative energy, in both panel heights.
+#[test]
+fn power_cost_tile_fits_every_amount_without_clipping_or_overlap() {
+    use crate::power::{self, PowerEnergy, PowerHistory};
+    use crate::scenario::{PowerJson, Scenario};
+    use crate::ui::canvas::Canvas;
+    use crate::ui::screen::{self, Layout};
+    let bg = vec![0; PIXELS];
+    let mut issues = std::collections::BTreeSet::new();
+    let profiles: [(u64, Option<i64>); 7] = [(0, None), (60, Some(5_000)), (7200, Some(343_300)), (86_400, Some(3_680_000)),
+        (86_400, Some(-3_680_000)), (86_400, Some(100_000_000_000)), (86_400, Some(i64::MAX))];
+    for expanded in [false, true] {
+        for status in ["fresh", "stale", "waiting", "unsupported"] {
+            for price in [1, power::DEFAULT_PRICE_CENTIYEN, 2984, power::PRICE_MAX_CENTIYEN] {
+                for (secs, value) in profiles {
+                    let mut history = PowerHistory::new();
+                    if value.is_some() { for t in (0..=secs).step_by(5) { history.record(t, value); } }
+                    let mut energy = PowerEnergy::new();
+                    history.energy(secs, price, &mut energy);
+                    let mut sc = Scenario::default();
+                    sc.power_display = "cost".into();
+                    sc.power = Some(PowerJson { milliwatts: value, status: status.into(), age_secs: 20 });
+                    sc.status.expanded = expanded;
+                    sc.message.clear();
+                    let text = sc.scroll_text();
+                    let mut view = sc.view(0, 0, &text);
+                    view.power_energy = Some(&energy);
+                    let mut pixels = vec![0; PIXELS];
+                    let mut canvas = Canvas::new(&mut pixels);
+                    canvas.audit_layout();
+                    screen::render(&mut canvas, &bg, 32, &view, Layout::Glass);
+                    let cutoff = if expanded { 61 } else { 74 };
+                    let regions: Vec<_> = canvas.draw_regions().iter()
+                        .filter(|r| r.bounds.y0 < cutoff && r.bounds.x1 <= 254).collect();
+                    let case = format!("{expanded}/{status}/{price}/{secs}/{value:?}");
+                    for (i, r) in regions.iter().enumerate() {
+                        let (b, c) = (r.bounds, r.clip);
+                        if b.x0 < c.x0 || b.y0 < c.y0 || b.x1 > c.x1 || b.y1 > c.y1 {
+                            issues.insert(format!("{case}: clipped {} {:?} inside {:?}", r.label, b, c));
+                        }
+                        for other in &regions[..i] {
+                            let a = other.bounds;
+                            if b.x0.max(a.x0) < b.x1.min(a.x1) && b.y0.max(a.y0) < b.y1.min(a.y1) {
+                                issues.insert(format!("{case}: {} overlaps {}", r.label, other.label));
+                            }
+                        }
+                    }
+                    let amount = if energy.has_data() { energy.cost_text() } else { "--".try_into().unwrap() };
+                    let number = regions.iter().find(|r| r.label.as_str() == amount.as_str()).unwrap_or_else(|| panic!("{case}: no {amount}"));
+                    let yen = regions.iter().find(|r| r.label.as_str() == "円").unwrap();
+                    assert_eq!(yen.bounds.x1, 248, "{case}");
+                    assert_eq!(number.bounds.x1 + 3, yen.bounds.x0, "{case}");
+                    let title = if !energy.has_data() || energy.full_day() { "直近24時間の電気代" }
+                        else if secs == 60 { "1分ぶんの電気代" } else { "2時間ぶんの電気代" };
+                    assert!(regions.iter().any(|r| r.label.as_str() == title), "{case}: title {title}");
+                    let unit = format!("単価{}円/kWh", power::price_text(price));
+                    assert!(regions.iter().any(|r| r.label.as_str() == unit), "{case}: {unit}");
+                }
+            }
+        }
+    }
+    assert!(issues.is_empty(), "{}", issues.into_iter().collect::<Vec<_>>().join("\n"));
 }

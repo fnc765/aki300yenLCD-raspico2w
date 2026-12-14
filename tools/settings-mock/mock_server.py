@@ -38,6 +38,7 @@ STATE = {
         "rotate": 0,
         "power_display": "normal",
         "power_minutes": 5,
+        "power_price": "31",
         "slide": 30,
         "status": "auto",
         "scroll": 1,
@@ -226,7 +227,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def save(self, form):
         s = STATE["settings"]
-        allowed = {"place", "lat", "lon", "tz", "layout", "rotate", "slide", "status", "scroll", "message", "message_url", "images", "show_settings", "power_display", "power_minutes"}
+        allowed = {"place", "lat", "lon", "tz", "layout", "rotate", "slide", "status", "scroll", "message", "message_url", "images", "show_settings", "power_display", "power_minutes", "power_price"}
         for key, values in form.items():
             if key not in allowed:
                 return self.fail(400, "知らない設定の名前です")
@@ -257,11 +258,17 @@ class Handler(BaseHTTPRequestHandler):
                     assert v in ("auto", "full", "compact")
                     s["status"] = v
                 elif key == "power_display":
-                    assert v in ("normal", "large", "graph")
+                    assert v in ("normal", "large", "graph", "cost")
                     s[key] = v
                 elif key == "power_minutes":
                     assert int(v) in (1, 5, 30, 60, 360, 1440)
                     s[key] = int(v)
+                elif key == "power_price":
+                    m = re.fullmatch(r"(\d{1,3})(?:\.(\d{1,2}))?", v)
+                    centi = int(m.group(1)) * 100 + int((m.group(2) or "0").ljust(2, "0"))
+                    assert 1 <= centi <= 99999
+                    whole, frac = divmod(centi, 100)
+                    s[key] = str(whole) if frac == 0 else (f"{whole}.{frac // 10}" if frac % 10 == 0 else f"{whole}.{frac:02d}")
                 elif key == "scroll":
                     n = int(v)
                     assert 1 <= n <= 8

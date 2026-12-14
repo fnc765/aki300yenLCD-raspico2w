@@ -99,7 +99,7 @@ use pico2w_300yen_lcd::supervisor;
 use pico2w_300yen_lcd::ticker::civil;
 use pico2w_300yen_lcd::ticker::config::{self, ConfigSource, DebugCrash, LayoutName, StatusMode, TickerConfig};
 use pico2w_300yen_lcd::ticker::health::{self, LastReset, Limits, Who};
-use pico2w_300yen_lcd::ticker::power::{self, PowerConfig, PowerDisplay, PowerHistory, PowerState, PowerStatus, PowerTrend};
+use pico2w_300yen_lcd::ticker::power::{self, PowerConfig, PowerDisplay, PowerEnergy, PowerHistory, PowerState, PowerStatus, PowerTrend};
 use pico2w_300yen_lcd::ticker::slideshow::{self, SlideConfig};
 use pico2w_300yen_lcd::ticker::sntp::{self, SntpError};
 use pico2w_300yen_lcd::ticker::sntp_net::{self, SntpBuffers, Sync};
@@ -266,6 +266,9 @@ struct Shared {
     power_minutes: u16,
     power_history: PowerHistory,
     power_trend: PowerTrend,
+    /// 電気代の単価 (0.01 円/kWh) と直近 24 時間の電力量 (`power_display=cost` の間だけ 5 秒ごとに作り直す)
+    power_price_centiyen: u32,
+    power_energy: PowerEnergy,
     place: String<32>,
     /// 流れる文字と、その世代 (変わったらスクロール位置を右端に戻す)
     message: String<MESSAGE_MAX>,
@@ -332,6 +335,8 @@ impl Shared {
             power_minutes: 5,
             power_history: PowerHistory::new(),
             power_trend: PowerTrend::new(),
+            power_price_centiyen: power::DEFAULT_PRICE_CENTIYEN,
+            power_energy: PowerEnergy::new(),
             place: String::new(),
             message: String::new(),
             message_gen: 0,
@@ -521,6 +526,7 @@ fn draw_screen(frame: &mut BackBuffer, bg: &[u16], m: &Shared, scroll_x: i32) {
         power: m.power.view(now.as_millis() as u32),
         power_display: m.power_display,
         power_trend: Some(&m.power_trend),
+        power_energy: Some(&m.power_energy),
         place: &m.place,
         weather: m.weather.map(|w| WeatherView {
             temperature: w.temperature,
@@ -614,6 +620,7 @@ fn banner_of(m: &Shared, now: Instant) -> Option<Banner<'_>> {
 async fn render_task(mut display: Display) {
     let mut power_gen = 0;
     let mut history_key = (u32::MAX, u64::MAX, 0u16);
+    let mut energy_key = (u32::MAX, u64::MAX, 0u32);
     let mut message_gen = u32::MAX;
     let mut scroll_key = (u32::MAX, u32::MAX, SettingsPart::Hidden);
     let mut jump_gen = 0u32;
@@ -640,6 +647,11 @@ async fn render_task(mut display: Display) {
             if m.power_display == PowerDisplay::Graph && next_history_key != history_key {
                 m.power_history.plot(now_secs, m.power_minutes, &mut m.power_trend);
                 history_key = next_history_key;
+            }
+            let next_energy_key = (m.power_gen, now_secs / 5, m.power_price_centiyen);
+            if m.power_display == PowerDisplay::Cost && next_energy_key != energy_key {
+                m.power_history.energy(now_secs, m.power_price_centiyen, &mut m.power_energy);
+                energy_key = next_energy_key;
             }
             let part = settings_part(m, Instant::now());
             let key = (m.message_gen, m.web_gen, part);
@@ -1265,6 +1277,7 @@ impl web_server::App for WebHost<'_> {
             m.rotate_180 = new.rotate_180;
             m.power_display = new.power_display;
             m.power_minutes = new.power_minutes;
+            m.power_price_centiyen = new.power_price_centiyen;
             m.layout = layout;
             m.status_mode = new.status;
             m.show_settings = new.show_settings;
@@ -2167,6 +2180,7 @@ async fn main(spawner: Spawner) {
         m.power_display = config.power_display;
         m.power_minutes = config.power_minutes;
         m.power_trend.minutes = config.power_minutes;
+        m.power_price_centiyen = config.power_price_centiyen;
         m.show_settings = config.show_settings;
         m.layout = layout;
         m.status_mode = config.status;
