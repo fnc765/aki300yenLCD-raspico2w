@@ -1,0 +1,283 @@
+{
+  "power_display": "graph",
+  "power_minutes": 5,
+  "power": {
+    "milliwatts": 343300,
+    "status": "fresh"
+  },
+  "background": "../samples/SUNSET.BMP",
+  "message": "グラフ表示の左上に直近24時間の電気代。",
+  "power_price": "31",
+  "power_now_secs": 90000,
+  "power_spans": [
+    {
+      "from_secs": 0,
+      "to_secs": 30000,
+      "milliwatts": 85000
+    },
+    {
+      "from_secs": 30000,
+      "to_secs": 50000,
+      "milliwatts": 343300
+    },
+    {
+      "from_secs": 50000,
+      "to_secs": 70000,
+      "milliwatts": 120000
+    },
+    {
+      "from_secs": 70000,
+      "to_secs": 89700,
+      "milliwatts": 210000
+    }
+  ],
+  "power_history": [
+    {
+      "at_secs": 89700,
+      "milliwatts": 180000
+    },
+    {
+      "at_secs": 89705,
+      "milliwatts": 200000
+    },
+    {
+      "at_secs": 89710,
+      "milliwatts": 220000
+    },
+    {
+      "at_secs": 89715,
+      "milliwatts": 240000
+    },
+    {
+      "at_secs": 89720,
+      "milliwatts": 260000
+    },
+    {
+      "at_secs": 89725,
+      "milliwatts": 280000
+    },
+    {
+      "at_secs": 89730,
+      "milliwatts": 300000
+    },
+    {
+      "at_secs": 89735,
+      "milliwatts": 320000
+    },
+    {
+      "at_secs": 89740,
+      "milliwatts": 340000
+    },
+    {
+      "at_secs": 89745,
+      "milliwatts": 360000
+    },
+    {
+      "at_secs": 89750,
+      "milliwatts": 380000
+    },
+    {
+      "at_secs": 89755,
+      "milliwatts": 400000
+    },
+    {
+      "at_secs": 89760,
+      "milliwatts": 420000
+    },
+    {
+      "at_secs": 89765,
+      "milliwatts": 440000
+    },
+    {
+      "at_secs": 89770,
+      "milliwatts": 460000
+    },
+    {
+      "at_secs": 89775,
+      "milliwatts": 480000
+    },
+    {
+      "at_secs": 89780,
+      "milliwatts": 500000
+    },
+    {
+      "at_secs": 89785,
+      "milliwatts": 520000
+    },
+    {
+      "at_secs": 89790,
+      "milliwatts": 180000
+    },
+    {
+      "at_secs": 89795,
+      "milliwatts": 200000
+    },
+    {
+      "at_secs": 89800,
+      "milliwatts": 220000
+    },
+    {
+      "at_secs": 89805,
+      "milliwatts": 240000
+    },
+    {
+      "at_secs": 89810,
+      "milliwatts": 260000
+    },
+    {
+      "at_secs": 89815,
+      "milliwatts": 280000
+    },
+    {
+      "at_secs": 89820,
+      "milliwatts": null
+    },
+    {
+      "at_secs": 89825,
+      "milliwatts": null
+    },
+    {
+      "at_secs": 89830,
+      "milliwatts": null
+    },
+    {
+      "at_secs": 89835,
+      "milliwatts": null
+    },
+    {
+      "at_secs": 89840,
+      "milliwatts": null
+    },
+    {
+      "at_secs": 89845,
+      "milliwatts": null
+    },
+    {
+      "at_secs": 89850,
+      "milliwatts": null
+    },
+    {
+      "at_secs": 89855,
+      "milliwatts": 440000
+    },
+    {
+      "at_secs": 89860,
+      "milliwatts": 460000
+    },
+    {
+      "at_secs": 89865,
+      "milliwatts": 480000
+    },
+    {
+      "at_secs": 89870,
+      "milliwatts": 500000
+    },
+    {
+      "at_secs": 89875,
+      "milliwatts": 520000
+    },
+    {
+      "at_secs": 89880,
+      "milliwatts": 180000
+    },
+    {
+      "at_secs": 89885,
+      "milliwatts": 200000
+    },
+    {
+      "at_secs": 89890,
+      "milliwatts": 220000
+    },
+    {
+      "at_secs": 89895,
+      "milliwatts": 240000
+    },
+    {
+      "at_secs": 89900,
+      "milliwatts": 260000
+    },
+    {
+      "at_secs": 89905,
+      "milliwatts": 280000
+    },
+    {
+      "at_secs": 89910,
+      "milliwatts": 300000
+    },
+    {
+      "at_secs": 89915,
+      "milliwatts": 320000
+    },
+    {
+      "at_secs": 89920,
+      "milliwatts": 340000
+    },
+    {
+      "at_secs": 89925,
+      "milliwatts": 360000
+    },
+    {
+      "at_secs": 89930,
+      "milliwatts": 380000
+    },
+    {
+      "at_secs": 89935,
+      "milliwatts": 400000
+    },
+    {
+      "at_secs": 89940,
+      "milliwatts": 420000
+    },
+    {
+      "at_secs": 89945,
+      "milliwatts": 440000
+    },
+    {
+      "at_secs": 89950,
+      "milliwatts": 460000
+    },
+    {
+      "at_secs": 89955,
+      "milliwatts": 480000
+    },
+    {
+      "at_secs": 89960,
+      "milliwatts": 500000
+    },
+    {
+      "at_secs": 89965,
+      "milliwatts": 520000
+    },
+    {
+      "at_secs": 89970,
+      "milliwatts": 180000
+    },
+    {
+      "at_secs": 89975,
+      "milliwatts": 200000
+    },
+    {
+      "at_secs": 89980,
+      "milliwatts": 220000
+    },
+    {
+      "at_secs": 89985,
+      "milliwatts": 240000
+    },
+    {
+      "at_secs": 89990,
+      "milliwatts": 260000
+    },
+    {
+      "at_secs": 89995,
+      "milliwatts": 280000
+    },
+    {
+      "at_secs": 90000,
+      "milliwatts": 300000
+    }
+  ],
+  "status": {
+    "version": "v0.6.3"
+  }
+}

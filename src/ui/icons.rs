@@ -322,6 +322,11 @@ pub static DROP: Icon = Icon {
     rows: &["..w..", "..w..", ".www.", ".www.", "wwwww", "wwwww", "wwwww", ".www."],
 };
 
+/// 円記号 (5×7、`tiny` の数字と同じ高さ)
+pub static YEN: Icon = Icon {
+    rows: &["w...w", ".w.w.", "wwwww", "..w..", "wwwww", "..w..", "..w.."],
+};
+
 /// 地名の位置マーク (5×7)
 pub static PIN: Icon = Icon {
     rows: &[".www.", "ww.ww", "ww.ww", ".www.", ".www.", "..w..", "..w.."],

@@ -649,7 +649,7 @@ async fn render_task(mut display: Display) {
                 history_key = next_history_key;
             }
             let next_energy_key = (m.power_gen, now_secs / 5, m.power_price_centiyen);
-            if m.power_display == PowerDisplay::Cost && next_energy_key != energy_key {
+            if matches!(m.power_display, PowerDisplay::Cost | PowerDisplay::Graph) && next_energy_key != energy_key {
                 m.power_history.energy(now_secs, m.power_price_centiyen, &mut m.power_energy);
                 energy_key = next_energy_key;
             }

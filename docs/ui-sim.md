@@ -61,6 +61,7 @@ cargo test --release
 | `default.json` | 平常時 (状態は小さな 1 行)。GIF は SUNSET → BOKEH の切り替え |
 | `rotate-180.json` | v0.6.2〜: 時計・天気・電力・流れる文字・背景を含む画面全体を180度回転 (`rotate: 180`、省略時は通常の向き) |
 | `power-large.json` / `power-graph.json` | v0.6.3〜: 大きい電力表示 / 推移グラフ。グラフの見本は5秒間隔のサンプル値と欠測区間を含む |
+| `power-graph-cost.json` | グラフ表示の左上に出る直近 24 時間の電気代 (`power-cost.json` と同じ履歴に 5 分ぶんの推移を重ねる) |
 | `power-cost.json` / `power-cost-startup.json` | 直近 24 時間の電気代 (`power_spans` で 25 時間ぶんの履歴を作る) / 起動から 3 時間 12 分で 24 時間に満たないとき (単価 29.84 円) |
 | `boot.json` | 起動直後: 時刻・天気が未取得、写真なし (既定のグラデーション)、状態 3 行 |
 | `ota.json` | OTA のダウンロード中 (状態 3 行 + 進捗バー)、雪、氷点下 |

@@ -317,23 +317,64 @@ fn draw_power_value(c: &mut Canvas, view: &View, height: i32, graph: bool) {
     // The graph value shares the clock's top row; metadata and plot have their own rows.
     let number_limit = panel_w - 22;
     let font = if font.text_width(number) > number_limit { &SMALL } else { font };
-    if font.text_width(number) > number_limit {
+    let value_left = if font.text_width(number) > number_limit {
         // Even the full signed i64 readout fits; never clip significant digits.
         let ny = if graph { 16 } else { 25 };
-        let end = c.tiny(number, value_right - number.len() as i32 * 5 - 10, ny, color);
+        let nx = value_right - number.len() as i32 * 5 - 10;
+        let end = c.tiny(number, nx, ny, color);
         c.small("W", end + 4, ny - 3, color);
+        nx
     } else {
         let nx = value_right - font.text_width(number) - 10;
         let ny = if graph { 23 - i32::from(font.height) } else { 19 };
         let end = c.aa_text(font, number, nx, ny, color);
         c.small("W", end + 4, ny + i32::from(font.baseline) - 10, color);
-    }
+        nx
+    };
     let label = power_label(view.power.status);
     c.tiny(label, POWER_PANEL_X + panel_w - 4 - label.len() as i32 * 5, header_y, color);
+    if graph && let Some(energy) = view.power_energy {
+        draw_graph_cost(c, energy, value_left - 4);
+    }
     c.reset_clip();
     if graph && let Some(trend) = view.power_trend {
         draw_power_trend(c, trend, height);
     }
+}
+
+/// Period covered by the cost, in `tiny` ASCII: "24h", "3h12m" or "45m".
+fn cost_period(energy: &PowerEnergy) -> String<16> {
+    let mut text = String::new();
+    if !energy.has_data() || energy.full_day() {
+        let _ = text.push_str("24h");
+    } else {
+        let minutes = (energy.measured_secs / 60).max(1);
+        let (h, m) = (minutes / 60, minutes % 60);
+        if h > 0 { let _ = write!(text, "{h}h"); }
+        if h == 0 || m > 0 { let _ = write!(text, "{m}m"); }
+    }
+    text
+}
+
+/// The last-24h cost in the empty corner left of the graph's power value:
+/// the period on top, "¥" and the amount below, both inside the value row.
+/// Dropped entirely when an unusually long value leaves no room for it.
+fn draw_graph_cost(c: &mut Canvas, energy: &PowerEnergy, right: i32) {
+    const X: i32 = 11;
+    let period = cost_period(energy);
+    let (amount, color) = if energy.has_data() {
+        (energy.cost_text(), palette::ACCENT)
+    } else {
+        let mut t = String::new();
+        let _ = t.push_str("--");
+        (t, palette::MUTED)
+    };
+    let amount_w = icons::YEN.width() + 1 + amount.len() as i32 * 5;
+    let width = amount_w.max(period.len() as i32 * 5);
+    if X + width > right { return; }
+    c.tiny(&period, X, 8, palette::MUTED);
+    c.icon_tinted(&icons::YEN, X, 16, color);
+    c.tiny(&amount, X + icons::YEN.width() + 1, 16, color);
 }
 
 /// Clock, date and weather on the right of every power-focused view.

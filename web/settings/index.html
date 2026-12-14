@@ -114,6 +114,10 @@ header.top h1 small { color: var(--muted); font-weight: 500; font-size: 14px; ma
 .lcd.power-focus .rain { display: inline-flex; align-items: center; gap: .75cqw; padding: .25cqw 1.25cqw; border-radius: 2cqw; background: rgba(101,236,230,.22); color: #65ece6; font: 2.8cqw/1 var(--mono); }
 .lcd.power-focus .rain::before { content: ''; width: 1.25cqw; height: 2cqw; background: currentColor; clip-path: polygon(50% 0, 100% 65%, 90% 85%, 50% 100%, 10% 85%, 0 65%); }
 .lcd .cost { display: none; }
+.lcd .graph-cost { display: none; }
+.lcd.power-graph .graph-cost { display: grid; position: absolute; left: 1.75cqw; top: .9cqw; font: 1.75cqw/2cqw var(--mono); text-align: left; }
+.lcd.power-graph .graph-cost span:first-child { color: var(--muted); }
+.lcd.power-graph .graph-cost span:last-child { color: #ffb048; }
 .lcd.power-cost .power { display: none; }
 .lcd.power-cost .cost { display: block; position: absolute; left: 1%; top: 4.2%; width: 62.5%; height: 17cqw; border-radius: 1cqw; background: rgba(8,12,22,.55); border: 1px solid rgba(255,255,255,.14); color: var(--soft); white-space: nowrap; }
 .lcd.power-cost .cost small { position: absolute; left: 1.75cqw; top: .75cqw; font-size: 3.5cqw; }
@@ -314,7 +318,7 @@ ul.results button span { color: var(--muted); font: 12px var(--mono); }
         <div class="card"><span class="place" id="lcd-place">東京</span><span class="weather-values"><span class="weather-temp"><svg class="weather-icon" viewBox="0 0 15 15" aria-hidden="true"><use id="lcd-weather-icon" href="#lcd-icon-unknown"/></svg><span class="temp" id="lcd-temp">--.-°</span></span><span class="rain" id="lcd-rain" title="今日の降水確率">--%</span></span><br><span id="lcd-wx">天気取得中…</span></div>
       </div>
       <div class="band"><span id="lcd-band">流れる文字</span><div class="status-detail"><span id="lcd-status-jobs">Wi-Fi | NTP | WX | MSG</span><span id="lcd-status-ident">ticker</span><span id="lcd-status-ota">OTA</span></div></div>
-      <div class="power"><small>P110M</small><span class="power-value"><span class="power-number">343.3</span><span class="power-unit">W</span></span></div>
+      <div class="power"><span class="graph-cost"><span>24h</span><span id="lcd-graph-yen">¥135.3</span></span><small>P110M</small><span class="power-value"><span class="power-number">343.3</span><span class="power-unit">W</span></span></div>
       <div class="cost"><small>直近24時間の電気代</small><span class="cost-kwh">4.364 kWh</span><span class="cost-price" id="lcd-cost-price">単価31円/kWh</span><span class="cost-value"><span id="lcd-cost-yen">135.3</span><span class="cost-unit">円</span></span></div>
       <svg class="power-trend" viewBox="0 0 165 28" preserveAspectRatio="none" aria-label="電力グラフの見本"><path d="M0 27H165 M0 1H165 M0 14H165" stroke="#657080" stroke-width=".5" fill="none"/><path d="M0 22H12V18H26V20H41V7H58V10H72V15H86V4H104V12H120V8H140V16H165" fill="none" stroke="#65ece6" stroke-width="1"/></svg>
       <div class="power-axis high">520.0</div><div class="power-axis low">0.0</div>
@@ -418,7 +422,7 @@ ul.results button span { color: var(--muted); font: 12px var(--mono); }
             <select id="f-power_display">
               <option value="normal">通常</option>
               <option value="large">大きく</option>
-              <option value="graph">大きく＋グラフ</option>
+              <option value="graph">大きく＋グラフ＋電気代</option>
               <option value="cost">直近24時間の電気代</option>
             </select>
           </label>
@@ -432,7 +436,7 @@ ul.results button span { color: var(--muted); font: 12px var(--mono); }
           <label class="field">電気代の単価 (円/kWh)
             <input type="text" id="f-power_price" inputmode="decimal" autocomplete="off" placeholder="31">
           </label>
-          <p class="hint">大きく表示すると、時計・天気は右側へ移ります。履歴は起動中に蓄積し、再起動で消えます。短い期間は5秒、6・24時間は2分の集計値です。電気代は2分の集計値から直近24時間の電力量を出して単価を掛けたもので、起動から24時間たつまでは計測した時間ぶんだけを表示します。単価は小数2桁まで (0.01〜999.99)、既定は31円です。画面の見本の電力・グラフ・電気代はサンプル値です。</p>
+          <p class="hint">大きく表示すると、時計・天気は右側へ移ります。履歴は起動中に蓄積し、再起動で消えます。短い期間は5秒、6・24時間は2分の集計値です。電気代は2分の集計値から直近24時間の電力量を出して単価を掛けたもので、起動から24時間たつまでは計測した時間ぶんだけを表示します。グラフ表示では左上に小さく出します。単価は小数2桁まで (0.01〜999.99)、既定は31円です。画面の見本の電力・グラフ・電気代はサンプル値です。</p>
           <label class="field">写真の切り替え間隔
             <select id="f-slide">
               <option value="0">切り替えない</option>
@@ -1230,6 +1234,7 @@ function paintLcd() {
     const price = priceOk(c.power_price) ? Number(c.power_price) : 31;
     const yen = 4.364 * price;
     $('lcd-cost-yen').textContent = Math.abs(yen) < 1000 ? yen.toFixed(1) : String(Math.round(yen));
+    $('lcd-graph-yen').textContent = '¥' + $('lcd-cost-yen').textContent;
     $('lcd-cost-price').textContent = `単価${priceOk(c.power_price) ? c.power_price : '31'}円/kWh`;
   }
   $('lcd-power-range').textContent = $('f-power_minutes').selectedOptions[0]?.textContent || '5分';

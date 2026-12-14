@@ -629,3 +629,74 @@ fn power_cost_tile_fits_every_amount_without_clipping_or_overlap() {
     }
     assert!(issues.is_empty(), "{}", issues.into_iter().collect::<Vec<_>>().join("\n"));
 }
+
+#[test]
+fn graph_tile_shows_the_cost_beside_the_value_without_clipping_or_overlap() {
+    use crate::power::{self, PowerEnergy, PowerHistory, PowerTrend};
+    use crate::scenario::{PowerJson, Scenario};
+    use crate::ui::canvas::Canvas;
+    use crate::ui::screen::{self, Layout};
+    let bg = vec![0; PIXELS];
+    let mut issues = std::collections::BTreeSet::new();
+    let profiles: [(u64, Option<i64>, &str); 7] = [(0, None, "24h"), (60, Some(5_000), "1m"), (11_520, Some(343_300), "3h12m"),
+        (7200, Some(343_300), "2h"), (86_400, Some(3_680_000), "24h"), (86_400, Some(-3_680_000), "24h"),
+        (86_400, Some(i64::MAX), "24h")];
+    for expanded in [false, true] {
+        for status in ["fresh", "stale", "waiting", "unsupported"] {
+            for watts in [Some(343_300), Some(999_900), Some(3_680_000), Some(-3_680_000), Some(i64::MAX), None] {
+                for (secs, value, period) in profiles {
+                    let mut history = PowerHistory::new();
+                    if value.is_some() { for t in (0..=secs).step_by(5) { history.record(t, value); } }
+                    let mut energy = PowerEnergy::new();
+                    let mut trend = PowerTrend::new();
+                    history.energy(secs, power::DEFAULT_PRICE_CENTIYEN, &mut energy);
+                    history.plot(secs, 5, &mut trend);
+                    let mut sc = Scenario::default();
+                    sc.power_display = "graph".into();
+                    sc.power = Some(PowerJson { milliwatts: watts, status: status.into(), age_secs: 20 });
+                    sc.status.expanded = expanded;
+                    sc.message.clear();
+                    let text = sc.scroll_text();
+                    let mut view = sc.view(0, 0, &text);
+                    view.power_energy = Some(&energy);
+                    view.power_trend = Some(&trend);
+                    let mut pixels = vec![0; PIXELS];
+                    let mut canvas = Canvas::new(&mut pixels);
+                    canvas.audit_layout();
+                    screen::render(&mut canvas, &bg, 32, &view, Layout::Glass);
+                    let cutoff = if expanded { 61 } else { 74 };
+                    let regions: Vec<_> = canvas.draw_regions().iter()
+                        .filter(|r| r.bounds.y0 < cutoff && r.bounds.x1 <= 140).collect();
+                    let case = format!("{expanded}/{status}/{watts:?}/{secs}/{value:?}");
+                    for (i, r) in regions.iter().enumerate() {
+                        let (b, c) = (r.bounds, r.clip);
+                        if b.x0 < c.x0 || b.y0 < c.y0 || b.x1 > c.x1 || b.y1 > c.y1 {
+                            issues.insert(format!("{case}: clipped {} {:?} inside {:?}", r.label, b, c));
+                        }
+                        for other in &regions[..i] {
+                            let a = other.bounds;
+                            if b.x0.max(a.x0) < b.x1.min(a.x1) && b.y0.max(a.y0) < b.y1.min(a.y1) {
+                                issues.insert(format!("{case}: {} overlaps {}", r.label, other.label));
+                            }
+                        }
+                    }
+                    let amount = if energy.has_data() { energy.cost_text() } else { "--".try_into().unwrap() };
+                    let yen = regions.iter().find(|r| r.label.as_str() == "icon" && r.bounds.x0 == 11 && r.bounds.y0 == 16);
+                    let device = regions.iter().find(|r| r.label.as_str() == "P110M").unwrap();
+                    if let Some(yen) = yen {
+                        let number = regions.iter().find(|r| r.label.as_str() == amount.as_str() && r.bounds.y0 == 16)
+                            .unwrap_or_else(|| panic!("{case}: no {amount}"));
+                        assert_eq!(yen.bounds.x1 + 1, number.bounds.x0, "{case}");
+                        assert!(regions.iter().any(|r| r.label.as_str() == period && r.bounds.x0 == 11 && r.bounds.y0 == 8), "{case}: {period}");
+                        assert!(device.bounds.y0 >= number.bounds.y1 + 2, "{case}");
+                    } else {
+                        // Only an unusually long reading may push the cost out; an ordinary one never does.
+                        assert!(!matches!(watts, Some(343_300) | Some(999_900) | None), "{case}: cost missing");
+                        assert!(!matches!(secs, 0 | 60 | 7200 | 11_520) || watts.is_some_and(|w| w.unsigned_abs() > 999_900), "{case}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(issues.is_empty(), "{}", issues.into_iter().collect::<Vec<_>>().join("\n"));
+}
