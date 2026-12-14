@@ -1,0 +1,15 @@
+{
+  "power_display": "cost",
+  "power": {"milliwatts": 343336, "status": "fresh"},
+  "power_price": "31",
+  "power_now_secs": 90000,
+  "power_spans": [
+    {"from_secs": 0, "to_secs": 30000, "milliwatts": 85000},
+    {"from_secs": 30000, "to_secs": 50000, "milliwatts": 343300},
+    {"from_secs": 50000, "to_secs": 70000, "milliwatts": 120000},
+    {"from_secs": 70000, "to_secs": 90001, "milliwatts": 210000}
+  ],
+  "background": "../samples/SUNSET.BMP",
+  "message": "直近24時間の電気代。単価は設定ページで変えられます。",
+  "status": {"version": "v0.6.4"}
+}

@@ -28,7 +28,11 @@ pub struct Scenario {
     pub power_display: String,
     pub power_minutes: u16,
     pub power_history: Vec<HistoryJson>,
+    /// 長い履歴を短く書く: from_secs..to_secs を 5 秒ごとに同じ値で記録する (power_history の前に入る)
+    pub power_spans: Vec<SpanJson>,
     pub power_now_secs: u64,
+    /// 電気代の単価 (円/kWh、ticker.txt の power_price と同じ書き方)
+    pub power_price: String,
     pub message: String,
     /// 流れる文字の位置 (帯の左端からの px)。PNG の静止画に使う
     pub scroll_x: i32,
@@ -97,6 +101,9 @@ pub struct PowerJson {
 pub struct HistoryJson { pub at_secs: u64, pub milliwatts: Option<i64> }
 
 #[derive(Deserialize, Clone)]
+pub struct SpanJson { pub from_secs: u64, pub to_secs: u64, pub milliwatts: Option<i64> }
+
+#[derive(Deserialize, Clone)]
 #[serde(default)]
 pub struct StatusJson {
     pub expanded: bool,
@@ -155,7 +162,9 @@ impl Default for Scenario {
             power_display: "normal".into(),
             power_minutes: 5,
             power_history: Vec::new(),
+            power_spans: Vec::new(),
             power_now_secs: 0,
+            power_price: "31".into(),
             weather: Some(WeatherJson {
                 temperature: 19.1,
                 code: 2,
@@ -287,6 +296,7 @@ impl Scenario {
         View {
             power_display: PowerDisplay::parse(&self.power_display).unwrap_or(PowerDisplay::Normal),
             power_trend: None,
+            power_energy: None,
             power: self.power.as_ref().map(|p| PowerView {
                 milliwatts: p.milliwatts,
                 status: match p.status.as_str() {

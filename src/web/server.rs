@@ -33,6 +33,7 @@ use crate::sdcard::{self, SdVolumeManager};
 use crate::supervisor;
 use crate::ticker::config::{self, CONFIG_MAX, TickerConfig, Update};
 use crate::ticker::health::Who;
+use crate::ticker::power;
 use crate::ticker::slideshow::{self, SD_OP_DEADLINE_MS};
 
 pub const PORT: u16 = 80;
@@ -915,8 +916,9 @@ impl Route {
 }
 
 /// 設定ページが送ってよい設定の名前 (ticker.txt のキー。debug_crash / sdfast は手で書くものなので受けない)
-const SETTING_KEYS: [&str; 15] = [
+const SETTING_KEYS: [&str; 16] = [
     "place", "lat", "lon", "tz", "layout", "rotate", "slide", "status", "scroll", "message", "message_url", "images", "show_settings", "power_display", "power_minutes",
+    "power_price",
 ];
 
 /// 要求ヘッダから写した値 (本文を読む間、`w.head` を借りたままにしないため、位置だけを持つ)
@@ -1069,6 +1071,7 @@ fn write_settings(j: &mut Json<'_>, app: &impl App, sd: bool) {
     j.field_int("rotate", if c.rotate_180 { 180 } else { 0 });
     j.field_str("power_display", c.power_display.name());
     j.field_int("power_minutes", i64::from(c.power_minutes));
+    j.field_str("power_price", &power::price_text(c.power_price_centiyen));
     j.field_str(
         "status",
         match c.status {

@@ -7,6 +7,7 @@ use core::fmt::Write as _;
 
 use heapless::String;
 
+use super::aafont::AaFont;
 use super::aafont_data::{CLOCK, MEDIUM, SMALL};
 use super::background;
 use super::canvas::{Canvas, Clip, Panel};
@@ -15,7 +16,7 @@ use super::icons;
 use super::scroll::{self, Ink, Line};
 use super::{HEIGHT, WIDTH};
 use crate::font::shinonome;
-use crate::ticker::power::{self, PowerDisplay, PowerStatus, PowerTrend, PowerView};
+use crate::ticker::power::{self, PowerDisplay, PowerEnergy, PowerStatus, PowerTrend, PowerView};
 
 /// 状態の色分け (`ota::app::Tone` と同じ段階)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +94,8 @@ pub struct View<'a> {
     pub power: PowerView,
     pub power_display: PowerDisplay,
     pub power_trend: Option<&'a PowerTrend>,
+    /// 直近 24 時間の電力量と単価 (`PowerDisplay::Cost`)
+    pub power_energy: Option<&'a PowerEnergy>,
     pub place: &'a str,
     /// 取得前は None
     pub weather: Option<WeatherView<'a>>,
@@ -229,12 +232,84 @@ const POWER_INFO_RIGHT: i32 = 390;
 fn render_power_focus(c: &mut Canvas, view: &View) {
     let graph = view.power_display == PowerDisplay::Graph;
     let height = if view.status.expanded { 55 } else { 68 };
+    if view.power_display == PowerDisplay::Cost {
+        draw_power_cost(c, view, height);
+    } else {
+        draw_power_value(c, view, height, graph);
+    }
+    draw_power_info(c, view, height);
+}
+
+fn power_label(status: PowerStatus) -> &'static str {
+    match status {
+        PowerStatus::Fresh => "", PowerStatus::Stale => "old", PowerStatus::Waiting => "wait",
+        PowerStatus::Unavailable => "n/a", PowerStatus::Unsupported => "no meter",
+        PowerStatus::ConfigError => "config", PowerStatus::Disabled => "",
+    }
+}
+
+/// `直近24時間の電気代`, or the measured time while less than a day is known (`3時間12分ぶんの電気代`).
+fn cost_title(energy: Option<&PowerEnergy>) -> String<48> {
+    let mut text = String::new();
+    match energy {
+        Some(e) if !e.full_day() => {
+            let minutes = (e.measured_secs / 60).max(1);
+            let (h, m) = (minutes / 60, minutes % 60);
+            if h > 0 { let _ = write!(text, "{h}時間"); }
+            if m > 0 || h == 0 { let _ = write!(text, "{m}分"); }
+            let _ = text.push_str("ぶんの電気代");
+        }
+        _ => { let _ = text.push_str("直近24時間の電気代"); }
+    }
+    text
+}
+
+/// Electricity cost of the last 24 hours: title, large yen amount on the right, kWh and unit price on the left.
+fn draw_power_cost(c: &mut Canvas, view: &View, height: i32) {
+    const YEN: &str = "円";
+    let right = POWER_PANEL_X + POWER_PANEL_W - 6;
+    c.panel(POWER_PANEL_X, 4, POWER_PANEL_W, height, &GLASS_PANEL);
+    c.set_clip(Clip::new(8, 6, POWER_PANEL_W - 8, height - 3));
+    let energy = view.power_energy.filter(|e| e.has_data());
+    c.jp(&cost_title(energy), 11, 7, palette::SOFT);
+    let label = power_label(view.power.status);
+    c.tiny(label, right + 2 - label.len() as i32 * 5, 9, palette::MUTED);
+    let kwh: String<24> = match energy {
+        Some(e) => e.kwh_text(),
+        None => { let mut t = String::new(); let _ = t.push_str("-- kWh"); t }
+    };
+    let mut price: String<32> = String::new();
+    let centiyen = view.power_energy.map(|e| e.price_centiyen).unwrap_or(power::DEFAULT_PRICE_CENTIYEN);
+    let _ = write!(price, "単価{}円/kWh", power::price_text(centiyen));
+    let (line1_y, line2_y) = if view.status.expanded { (24, 40) } else { (28, 47) };
+    let left_end = 11 + (shinonome::text_width(&kwh) as i32).max(shinonome::text_width(&price) as i32);
+    c.jp(&kwh, 11, line1_y, palette::OFF_WHITE);
+    c.jp(&price, 11, line2_y, palette::MUTED);
+    let number: String<24> = match energy {
+        Some(e) => e.cost_text(),
+        None => { let mut t = String::new(); let _ = t.push_str("--"); t }
+    };
+    let color = if energy.is_some() { palette::ACCENT } else { palette::MUTED };
+    let yen_w = shinonome::text_width(YEN) as i32;
+    let room = right - (left_end + 8) - yen_w - 3;
+    let fonts: [&AaFont; 3] = if view.status.expanded { [&MEDIUM, &MEDIUM, &SMALL] } else { [&CLOCK, &MEDIUM, &SMALL] };
+    let font = fonts.into_iter().find(|f| f.text_width(&number) <= room).unwrap_or(&SMALL);
+    let (top, bottom) = if view.status.expanded { (24, 54) } else { (23, 66) };
+    // Centre the digits in the space under the title; the yen sign sits on their baseline.
+    let ny = top + (bottom - top - i32::from(font.height)) / 2;
+    let nx = right - yen_w - 3 - font.text_width(&number);
+    let end = c.aa_text(font, &number, nx, ny, color);
+    c.jp(YEN, end + 3, ny + i32::from(font.baseline) - shinonome::HEIGHT as i32 + 1, color);
+    c.reset_clip();
+}
+
+fn draw_power_value(c: &mut Canvas, view: &View, height: i32, graph: bool) {
     let panel_w = if graph { POWER_GRAPH_W } else { POWER_PANEL_W };
     let value_right = POWER_PANEL_X + panel_w - 6;
     c.panel(POWER_PANEL_X, 4, panel_w, height, &GLASS_PANEL);
     c.set_clip(Clip::new(8, 6, panel_w - 8, height - 3));
-    let header_y = if graph { 25 } else { 9 };
-    c.tiny("P110M", 11, header_y, palette::SOFT);
+    // The graph view drops the device name so the plot can use the height under the value.
+    if !graph { c.tiny("P110M", 11, 9, palette::SOFT); }
     let color = if view.power.status == PowerStatus::Fresh { palette::AQUA } else { palette::MUTED };
     let value = view.power.milliwatts.map(power::watts);
     let number = value.as_ref().map(|v| v.trim_end_matches(" W")).unwrap_or("--");
@@ -242,27 +317,73 @@ fn render_power_focus(c: &mut Canvas, view: &View) {
     // The graph value shares the clock's top row; metadata and plot have their own rows.
     let number_limit = panel_w - 22;
     let font = if font.text_width(number) > number_limit { &SMALL } else { font };
-    if font.text_width(number) > number_limit {
+    let value_left = if font.text_width(number) > number_limit {
         // Even the full signed i64 readout fits; never clip significant digits.
         let ny = if graph { 16 } else { 25 };
-        let end = c.tiny(number, value_right - number.len() as i32 * 5 - 10, ny, color);
+        let nx = value_right - number.len() as i32 * 5 - 10;
+        let end = c.tiny(number, nx, ny, color);
         c.small("W", end + 4, ny - 3, color);
+        nx
     } else {
         let nx = value_right - font.text_width(number) - 10;
         let ny = if graph { 23 - i32::from(font.height) } else { 19 };
         let end = c.aa_text(font, number, nx, ny, color);
         c.small("W", end + 4, ny + i32::from(font.baseline) - 10, color);
-    }
-    let label = match view.power.status {
-        PowerStatus::Fresh => "", PowerStatus::Stale => "old", PowerStatus::Waiting => "wait",
-        PowerStatus::Unavailable => "n/a", PowerStatus::Unsupported => "no meter",
-        PowerStatus::ConfigError => "config", PowerStatus::Disabled => "",
+        nx
     };
-    c.tiny(label, POWER_PANEL_X + panel_w - 4 - label.len() as i32 * 5, header_y, color);
+    let label = power_label(view.power.status);
+    if graph {
+        // Under the axis labels, on the range row and left of the plot.
+        c.tiny(label, 10, height - 5, color);
+    } else {
+        c.tiny(label, POWER_PANEL_X + panel_w - 4 - label.len() as i32 * 5, 9, color);
+    }
+    if graph && let Some(energy) = view.power_energy {
+        draw_graph_cost(c, energy, value_left - 4);
+    }
     c.reset_clip();
     if graph && let Some(trend) = view.power_trend {
         draw_power_trend(c, trend, height);
     }
+}
+
+/// Period covered by the cost, in `tiny` ASCII: "24h", "3h12m" or "45m".
+fn cost_period(energy: &PowerEnergy) -> String<16> {
+    let mut text = String::new();
+    if !energy.has_data() || energy.full_day() {
+        let _ = text.push_str("24h");
+    } else {
+        let minutes = (energy.measured_secs / 60).max(1);
+        let (h, m) = (minutes / 60, minutes % 60);
+        if h > 0 { let _ = write!(text, "{h}h"); }
+        if h == 0 || m > 0 { let _ = write!(text, "{m}m"); }
+    }
+    text
+}
+
+/// The last-24h cost in the empty corner left of the graph's power value:
+/// the period on top, "¥" and the amount below, both inside the value row.
+/// Dropped entirely when an unusually long value leaves no room for it.
+fn draw_graph_cost(c: &mut Canvas, energy: &PowerEnergy, right: i32) {
+    const X: i32 = 11;
+    let period = cost_period(energy);
+    let (amount, color) = if energy.has_data() {
+        (energy.cost_text(), palette::ACCENT)
+    } else {
+        let mut t = String::new();
+        let _ = t.push_str("--");
+        (t, palette::MUTED)
+    };
+    let amount_w = icons::YEN.width() + 1 + amount.len() as i32 * 5;
+    let width = amount_w.max(period.len() as i32 * 5);
+    if X + width > right { return; }
+    c.tiny(&period, X, 8, palette::MUTED);
+    c.icon_tinted(&icons::YEN, X, 16, color);
+    c.tiny(&amount, X + icons::YEN.width() + 1, 16, color);
+}
+
+/// Clock, date and weather on the right of every power-focused view.
+fn draw_power_info(c: &mut Canvas, view: &View, height: i32) {
     // Keep the right edge fixed, with six pixels of padding around the widest visible row.
     let mut time: String<16> = String::new();
     if let Some(t) = view.clock { let _ = write!(time, "{:02}:{:02}", t.hour, t.minute); }
@@ -309,9 +430,12 @@ fn render_power_focus(c: &mut Canvas, view: &View) {
     draw_glass_band(c, view);
 }
 
+/// Top of the graph plot: four pixels under the value row (it ends at y=23).
+const POWER_PLOT_Y: i32 = 27;
+
 fn draw_power_trend(c: &mut Canvas, trend: &PowerTrend, height: i32) {
-    let (x, y, w, h) = (53, 34, POWER_PANEL_X + POWER_GRAPH_W - 10 - 53, height - 41);
-    c.set_clip(Clip::new(8, 34, POWER_GRAPH_W - 10, height - 31));
+    let (x, y, w, h) = (53, POWER_PLOT_Y, POWER_PANEL_X + POWER_GRAPH_W - 10 - 53, height - 7 - POWER_PLOT_Y);
+    c.set_clip(Clip::new(8, POWER_PLOT_Y, POWER_GRAPH_W - 10, height + 3 - POWER_PLOT_Y));
     c.fill_rect(x, y + h - 1, w, 1, palette::FAINT);
     c.blend_rect(x, y, w, 1, palette::WHITE, 5);
     // The empty-state label occupies the middle; avoid a grid line through its glyphs.

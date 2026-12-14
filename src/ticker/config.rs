@@ -12,8 +12,9 @@
 //! images=A.BMP,B.BMP  # 背景に使う BMP (SD のルート、8.3 形式、最大 16)。無ければルートの *.BMP 全部
 //! layout=glass     # 画面構成 glass / dock / classic (docs/ticker.md「画面」)
 //! rotate=0         # 画面全体の向き: 0 = 通常 / 180 = デバイスを逆さに置く
-//! power_display=normal  # 電力表示 normal / large / graph (大きく＋グラフ)
+//! power_display=normal  # 電力表示 normal / large / graph (大きく＋グラフ) / cost (直近 24 時間の電気代)
 //! power_minutes=5   # グラフ期間 (分): 1 / 5 / 30 / 60 / 360 / 1440
+//! power_price=31    # 電気代の単価 (円/kWh、小数 2 桁まで、0.01〜999.99。既定 31)
 //! status=auto      # 状態 3 行の表示 auto (必要なときだけ) / full (常に) / compact (常に 1 行)
 //! sdfast=1         # 写真を読むときの SD の速さ 1 = 速い (読み誤りがあれば自動で 0 に戻す) / 0 = 起動時と同じ低速
 //! debug_crash=ota  # 試験用 (0.4.2〜): boot / ota / slideshow の場所でわざと panic する。既定は無し
@@ -29,7 +30,7 @@
 //! TBYB の buy 待ち (OTA で届いたばかりの版) と回復モードでは無視する (回復モードは ticker.txt を読まない)。
 
 use heapless::String;
-use super::power::{PowerDisplay, HISTORY_RANGES};
+use super::power::{self, PowerDisplay, HISTORY_RANGES};
 
 /// 地名の最大長 (バイト)
 pub const PLACE_MAX: usize = 32;
@@ -101,6 +102,8 @@ pub struct TickerConfig {
     pub rotate_180: bool,
     pub power_display: PowerDisplay,
     pub power_minutes: u16,
+    /// 電気代の単価 (0.01 円/kWh、`power_price=`)
+    pub power_price_centiyen: u32,
     pub status: StatusMode,
     /// 写真の読み込みで SD を速く読むか
     pub sd_fast: bool,
@@ -132,6 +135,7 @@ impl Default for TickerConfig {
             rotate_180: false,
             power_display: PowerDisplay::Normal,
             power_minutes: 5,
+            power_price_centiyen: power::DEFAULT_PRICE_CENTIYEN,
             status: StatusMode::Auto,
             sd_fast: true,
             debug_crash: DebugCrash::None,
@@ -221,6 +225,8 @@ impl TickerConfig {
             } else if key.eq_ignore_ascii_case("power_minutes") {
                 value.parse::<u16>().ok().filter(|v| HISTORY_RANGES.contains(v))
                     .map(|v| config.power_minutes = v).is_some()
+            } else if key.eq_ignore_ascii_case("power_price") {
+                power::parse_price(value).map(|v| config.power_price_centiyen = v).is_some()
             } else if key.eq_ignore_ascii_case("status") {
                 let mode = if value.eq_ignore_ascii_case("auto") {
                     Some(StatusMode::Auto)

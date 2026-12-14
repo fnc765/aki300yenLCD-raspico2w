@@ -6,17 +6,18 @@ pub const CONFIG_MAX: usize = 256;
 pub const STALE_MS: u32 = 15_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PowerDisplay { Normal, Large, Graph }
+pub enum PowerDisplay { Normal, Large, Graph, Cost }
 
 impl PowerDisplay {
     pub fn parse(value: &str) -> Option<Self> {
         if value.eq_ignore_ascii_case("normal") { Some(Self::Normal) }
         else if value.eq_ignore_ascii_case("large") { Some(Self::Large) }
         else if value.eq_ignore_ascii_case("graph") { Some(Self::Graph) }
+        else if value.eq_ignore_ascii_case("cost") { Some(Self::Cost) }
         else { None }
     }
     pub const fn name(self) -> &'static str {
-        match self { Self::Normal => "normal", Self::Large => "large", Self::Graph => "graph" }
+        match self { Self::Normal => "normal", Self::Large => "large", Self::Graph => "graph", Self::Cost => "cost" }
     }
 }
 
@@ -93,6 +94,98 @@ impl PowerTrend {
     }
 }
 
+/// Electricity cost window: the last 24 hours of the 2-minute ring.
+pub const ENERGY_WINDOW_SECS: u64 = 86_400;
+/// Default unit price, 31 yen/kWh (the household estimate used for appliance labels in Japan), in 0.01 yen.
+pub const DEFAULT_PRICE_CENTIYEN: u32 = 3100;
+/// `power_price=` accepts 0.01 ..= 999.99 yen/kWh.
+pub const PRICE_MAX_CENTIYEN: u32 = 99_999;
+
+/// Energy of the measured part of the last 24 hours. Missing buckets (before boot, read failures)
+/// are not counted and not filled in; `measured_secs` says how much time the total covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PowerEnergy {
+    /// 0.1 W x seconds (36,000 per Wh)
+    pub deciwatt_secs: i64,
+    pub measured_secs: u32,
+    pub price_centiyen: u32,
+}
+
+impl PowerEnergy {
+    pub const fn new() -> Self {
+        Self { deciwatt_secs: 0, measured_secs: 0, price_centiyen: DEFAULT_PRICE_CENTIYEN }
+    }
+    pub const fn has_data(&self) -> bool { self.measured_secs > 0 }
+    pub const fn full_day(&self) -> bool { self.measured_secs as u64 >= ENERGY_WINDOW_SECS }
+    /// Cost in 0.1 yen, rounded half away from zero.
+    pub fn deciyen(&self) -> i64 {
+        // yen = Wh / 1000 * price; Wh = dW*s / 36,000; price = centiyen / 100.
+        div_round(i128::from(self.deciwatt_secs) * i128::from(self.price_centiyen), 360_000_000)
+    }
+    /// `82.4` below 1,000 yen, whole yen above (the large digits have no thousands separator).
+    pub fn cost_text(&self) -> String<24> {
+        let deciyen = self.deciyen();
+        if deciyen.unsigned_abs() < 10_000 { fixed(i128::from(deciyen), 1) }
+        else { fixed(div_round(i128::from(deciyen), 10).into(), 0) }
+    }
+    /// `2.648 kWh`, `12.34 kWh`, `123.4 kWh`
+    pub fn kwh_text(&self) -> String<24> {
+        let wh = div_round(i128::from(self.deciwatt_secs), 36_000);
+        let mut text = if wh.unsigned_abs() < 10_000 { fixed(i128::from(wh), 3) }
+            else if wh.unsigned_abs() < 100_000 { fixed(div_round(i128::from(self.deciwatt_secs), 360_000).into(), 2) }
+            else { fixed(div_round(i128::from(self.deciwatt_secs), 3_600_000).into(), 1) };
+        let _ = text.push_str(" kWh");
+        text
+    }
+}
+
+impl Default for PowerEnergy { fn default() -> Self { Self::new() } }
+
+fn div_round(value: i128, by: i128) -> i64 {
+    let q = (value.abs() + by / 2) / by;
+    let q = if value < 0 { -q } else { q };
+    q.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+}
+
+/// Fixed-point `value / 10^decimals` with a sign only when the shown value is nonzero.
+fn fixed(value: i128, decimals: u32) -> String<24> {
+    let mut text = String::new();
+    let scale = 10u128.pow(decimals);
+    let magnitude = value.unsigned_abs();
+    if value < 0 { let _ = text.push('-'); }
+    let _ = write!(text, "{}", magnitude / scale);
+    if decimals > 0 { let _ = write!(text, ".{:0width$}", magnitude % scale, width = decimals as usize); }
+    text
+}
+
+/// `31`, `29.84`, `31.5` (yen/kWh) -> 0.01 yen. Up to two decimals, 0.01 ..= 999.99.
+pub fn parse_price(text: &str) -> Option<u32> {
+    let (whole, frac) = match text.split_once('.') { Some((w, f)) => (w, f), None => (text, "") };
+    if whole.is_empty() || whole.len() > 3 || frac.len() > 2 || (text.contains('.') && frac.is_empty())
+        || !whole.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut value: u32 = whole.parse().ok()?;
+    value *= 100;
+    if !frac.is_empty() {
+        let f: u32 = frac.parse().ok()?;
+        value += if frac.len() == 1 { f * 10 } else { f };
+    }
+    (1..=PRICE_MAX_CENTIYEN).contains(&value).then_some(value)
+}
+
+/// The shortest form `parse_price` reads back: `31`, `31.5`, `29.84`.
+pub fn price_text(centiyen: u32) -> String<16> {
+    let mut text = String::new();
+    let (whole, frac) = (centiyen / 100, centiyen % 100);
+    let _ = match frac {
+        0 => write!(text, "{whole}"),
+        f if f % 10 == 0 => write!(text, "{whole}.{}", f / 10),
+        f => write!(text, "{whole}.{f:02}"),
+    };
+    text
+}
+
 impl PowerHistory {
     pub const fn new() -> Self { Self { short: HistoryRing::new(), long: HistoryRing::new() } }
     pub fn record(&mut self, now_secs: u64, milliwatts: Option<i64>) {
@@ -134,6 +227,24 @@ impl PowerHistory {
             }
         }
         if out.min == out.max { out.max = out.min.saturating_add(10); }
+    }
+    /// Integrate the 2-minute averages over the last 24 hours. Each average stands for its whole
+    /// bucket (the current one up to now). Cheap enough to rebuild every five seconds.
+    pub fn energy(&mut self, now_secs: u64, price_centiyen: u32, out: &mut PowerEnergy) {
+        const STEP: u64 = 120;
+        self.long.advance(now_secs / STEP);
+        let end = now_secs + 1;
+        let start = end.saturating_sub(ENERGY_WINDOW_SECS);
+        let mut total = 0i64;
+        let mut measured = 0u64;
+        for bucket in start / STEP..=now_secs / STEP {
+            let value = self.long.get(bucket as i64);
+            if value == MISSING { continue; }
+            let secs = ((bucket + 1) * STEP).min(end) - (bucket * STEP).max(start);
+            total += i64::from(value) * secs as i64;
+            measured += secs;
+        }
+        *out = PowerEnergy { deciwatt_secs: total, measured_secs: measured as u32, price_centiyen };
     }
 }
 
@@ -302,6 +413,60 @@ mod tests {
         assert!(trend.points[45..80].iter().all(|&v| v == MISSING));
         assert!(trend.points.iter().any(|&v| v == 0));
         assert!(trend.max > trend.min);
+    }
+    #[test]
+    fn energy_integrates_one_day_and_reports_partial_coverage() {
+        let mut h = PowerHistory::new();
+        let mut e = PowerEnergy::new();
+        h.energy(0, DEFAULT_PRICE_CENTIYEN, &mut e);
+        assert!(!e.has_data());
+        // 100 W for one full day (plus a stale day before it that must be ignored).
+        for t in (0..=2 * 86_400).step_by(5) { h.record(t, Some(if t < 86_400 { 999_000 } else { 100_000 })); }
+        h.energy(2 * 86_400 + 119, DEFAULT_PRICE_CENTIYEN, &mut e);
+        assert!(e.full_day());
+        assert_eq!(e.measured_secs, 86_400);
+        assert_eq!(e.kwh_text().as_str(), "2.400 kWh");
+        assert_eq!(e.cost_text().as_str(), "74.4");
+        // Two hours after boot: only the measured time counts, nothing is extrapolated.
+        let mut h = PowerHistory::new();
+        for t in (0..7200).step_by(5) { h.record(t, Some(343_300)); }
+        h.energy(7199, 3100, &mut e);
+        assert_eq!(e.measured_secs, 7200);
+        assert!(!e.full_day());
+        assert_eq!(e.kwh_text().as_str(), "0.687 kWh");
+        assert_eq!(e.cost_text().as_str(), "21.3");
+        // A gap is excluded from both energy and measured time.
+        let mut h = PowerHistory::new();
+        for t in (0..3600).step_by(5) { h.record(t, if (1200..2400).contains(&t) { None } else { Some(1_000_000) }); }
+        h.energy(3599, 3100, &mut e);
+        assert_eq!(e.measured_secs, 2400);
+        assert_eq!(e.kwh_text().as_str(), "0.667 kWh");
+        // Large, negative and extreme values neither overflow nor lose their sign.
+        let mut h = PowerHistory::new();
+        for t in (0..=86_400).step_by(5) { h.record(t, Some(-3_000_000)); }
+        h.energy(86_400, 3100, &mut e);
+        assert_eq!(e.cost_text().as_str(), "-2232");
+        assert_eq!(e.kwh_text().as_str(), "-72.00 kWh");
+        let mut h = PowerHistory::new();
+        for t in (0..=86_400).step_by(60) { h.record(t, Some(i64::MAX)); }
+        h.energy(86_400, PRICE_MAX_CENTIYEN, &mut e);
+        assert!(e.deciyen() > 0);
+    }
+    #[test]
+    fn unit_price_round_trips_and_rejects_bad_values() {
+        assert_eq!(parse_price("31"), Some(3100));
+        assert_eq!(parse_price("31.5"), Some(3150));
+        assert_eq!(parse_price("29.84"), Some(2984));
+        assert_eq!(parse_price("0.01"), Some(1));
+        assert_eq!(parse_price("999.99"), Some(PRICE_MAX_CENTIYEN));
+        for bad in ["", "0", "0.00", "1000", "-31", "31.", ".5", "31.555", "3e1", "31 yen", "+31"] {
+            assert_eq!(parse_price(bad), None, "{bad}");
+        }
+        for v in [1, 10, 3100, 3150, 2984, PRICE_MAX_CENTIYEN] {
+            assert_eq!(parse_price(&price_text(v)), Some(v));
+        }
+        assert_eq!(price_text(3150).as_str(), "31.5");
+        assert_eq!(price_text(3105).as_str(), "31.05");
     }
     #[test]
     fn null_and_failed_reads_never_become_zero_or_fresh() {
