@@ -281,7 +281,7 @@ fn power_widgets_fit_without_clipping_overlap_or_misaligned_values() {
                             }
                         }
                         // Axis labels must also stay clear of the plot starting at x=53.
-                        if mode == "graph" && b.x0 == 10 && b.y0 >= 34 && b.x1 > 49 {
+                        if mode == "graph" && b.x0 == 10 && b.y0 >= 27 && b.x1 > 49 {
                             issues.insert(format!("axis label overlaps plot: {}", r.label));
                         }
                     }
@@ -294,11 +294,14 @@ fn power_widgets_fit_without_clipping_overlap_or_misaligned_values() {
                     assert_eq!(r.bounds.x1 + 4, unit.bounds.x0);
                     if mode == "graph" {
                         let clock = regions.iter().find(|r| r.bounds.x0 >= 266 && r.label.as_str() == "23:59").unwrap();
-                        let device = regions.iter().find(|r| r.label.as_str() == "P110M").unwrap();
-                        let axis = regions.iter().find(|r| r.bounds.x0 == 10 && r.bounds.y0 >= 34).unwrap();
+                        let axis = regions.iter().find(|r| r.bounds.x0 == 10 && r.bounds.y0 == 27).unwrap();
                         assert_eq!(r.bounds.y1, clock.bounds.y1, "power value and clock must share a row");
-                        assert!(device.bounds.y0 >= r.bounds.y1.max(unit.bounds.y1) + 2);
-                        assert!(axis.bounds.y0 >= device.bounds.y1 + 2);
+                        // No device name in the graph view: the plot starts right under the value row.
+                        assert!(!regions.iter().any(|r| r.label.as_str() == "P110M"));
+                        assert!(axis.bounds.y0 >= r.bounds.y1.max(unit.bounds.y1) + 2);
+                        // The status label sits on the range row, left of the plot.
+                        let status = regions.iter().find(|r| r.label.as_str() == "old" || r.label.as_str() == "wait").unwrap();
+                        assert_eq!((status.bounds.x0, status.bounds.y0), (10, if expanded { 50 } else { 63 }));
                     }
                 }
             }
@@ -682,13 +685,13 @@ fn graph_tile_shows_the_cost_beside_the_value_without_clipping_or_overlap() {
                     }
                     let amount = if energy.has_data() { energy.cost_text() } else { "--".try_into().unwrap() };
                     let yen = regions.iter().find(|r| r.label.as_str() == "icon" && r.bounds.x0 == 11 && r.bounds.y0 == 16);
-                    let device = regions.iter().find(|r| r.label.as_str() == "P110M").unwrap();
+                    let axis = regions.iter().find(|r| r.bounds.x0 == 10 && r.bounds.y0 == 27).unwrap();
                     if let Some(yen) = yen {
                         let number = regions.iter().find(|r| r.label.as_str() == amount.as_str() && r.bounds.y0 == 16)
                             .unwrap_or_else(|| panic!("{case}: no {amount}"));
                         assert_eq!(yen.bounds.x1 + 1, number.bounds.x0, "{case}");
                         assert!(regions.iter().any(|r| r.label.as_str() == period && r.bounds.x0 == 11 && r.bounds.y0 == 8), "{case}: {period}");
-                        assert!(device.bounds.y0 >= number.bounds.y1 + 2, "{case}");
+                        assert!(axis.bounds.y0 >= number.bounds.y1 + 2, "{case}");
                     } else {
                         // Only an unusually long reading may push the cost out; an ordinary one never does.
                         assert!(!matches!(watts, Some(343_300) | Some(999_900) | None), "{case}: cost missing");

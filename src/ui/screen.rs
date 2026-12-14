@@ -308,8 +308,8 @@ fn draw_power_value(c: &mut Canvas, view: &View, height: i32, graph: bool) {
     let value_right = POWER_PANEL_X + panel_w - 6;
     c.panel(POWER_PANEL_X, 4, panel_w, height, &GLASS_PANEL);
     c.set_clip(Clip::new(8, 6, panel_w - 8, height - 3));
-    let header_y = if graph { 25 } else { 9 };
-    c.tiny("P110M", 11, header_y, palette::SOFT);
+    // The graph view drops the device name so the plot can use the height under the value.
+    if !graph { c.tiny("P110M", 11, 9, palette::SOFT); }
     let color = if view.power.status == PowerStatus::Fresh { palette::AQUA } else { palette::MUTED };
     let value = view.power.milliwatts.map(power::watts);
     let number = value.as_ref().map(|v| v.trim_end_matches(" W")).unwrap_or("--");
@@ -332,7 +332,12 @@ fn draw_power_value(c: &mut Canvas, view: &View, height: i32, graph: bool) {
         nx
     };
     let label = power_label(view.power.status);
-    c.tiny(label, POWER_PANEL_X + panel_w - 4 - label.len() as i32 * 5, header_y, color);
+    if graph {
+        // Under the axis labels, on the range row and left of the plot.
+        c.tiny(label, 10, height - 5, color);
+    } else {
+        c.tiny(label, POWER_PANEL_X + panel_w - 4 - label.len() as i32 * 5, 9, color);
+    }
     if graph && let Some(energy) = view.power_energy {
         draw_graph_cost(c, energy, value_left - 4);
     }
@@ -425,9 +430,12 @@ fn draw_power_info(c: &mut Canvas, view: &View, height: i32) {
     draw_glass_band(c, view);
 }
 
+/// Top of the graph plot: four pixels under the value row (it ends at y=23).
+const POWER_PLOT_Y: i32 = 27;
+
 fn draw_power_trend(c: &mut Canvas, trend: &PowerTrend, height: i32) {
-    let (x, y, w, h) = (53, 34, POWER_PANEL_X + POWER_GRAPH_W - 10 - 53, height - 41);
-    c.set_clip(Clip::new(8, 34, POWER_GRAPH_W - 10, height - 31));
+    let (x, y, w, h) = (53, POWER_PLOT_Y, POWER_PANEL_X + POWER_GRAPH_W - 10 - 53, height - 7 - POWER_PLOT_Y);
+    c.set_clip(Clip::new(8, POWER_PLOT_Y, POWER_GRAPH_W - 10, height + 3 - POWER_PLOT_Y));
     c.fill_rect(x, y + h - 1, w, 1, palette::FAINT);
     c.blend_rect(x, y, w, 1, palette::WHITE, 5);
     // The empty-state label occupies the middle; avoid a grid line through its glyphs.
