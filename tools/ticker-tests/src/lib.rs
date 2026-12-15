@@ -758,9 +758,12 @@ pub mod vrc_api;
 pub use vrc_api as api;
 #[path = "../../../src/vrc/screen.rs"]
 pub mod vrc_screen;
+#[path = "../../../src/vrc/design.rs"]
+pub mod vrc_design;
 pub mod vrc {
     pub use super::vrc_api as api;
     pub use super::vrc_json_scan as json_scan;
+    pub use super::vrc_design as design;
     pub use super::vrc_screen as screen;
 }
 #[cfg(test)]

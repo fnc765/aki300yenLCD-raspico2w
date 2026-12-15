@@ -299,3 +299,168 @@ fn result_screen_lists_friends_and_overflow() {
     screen::draw_message(&mut Frame(&mut data), "うまくいかなかった", &["HTTP 429 (混んでいるみたい)", "60 秒後にやり直すね"], screen::RED);
     save_ppm("error", &data);
 }
+
+// ------------------------------------------------------------
+// 常時表示版の画面 (`vrc::design`)。見本のアイコンは作り物 (色の地 + 簡単な顔)、名前も架空
+// ------------------------------------------------------------
+
+use crate::vrc::design::{self, Card, Design, Header, IconRef, Link};
+
+/// 作り物のアイコン (size×size)。`hue` で地の色を変え、`kind` で顔の形を変える
+fn fake_icon(size: u16, hue: u32, kind: u32) -> Vec<u16> {
+    let s = size as i32;
+    let mut px = vec![0u16; (s * s) as usize];
+    let hsv = |h: u32, v: f32| -> (f32, f32, f32) {
+        let h = (h % 360) as f32 / 60.0;
+        let c = v * 0.75;
+        let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+        let (r, g, b) = match h as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        let m = v - c;
+        (r + m, g + m, b + m)
+    };
+    for y in 0..s {
+        for x in 0..s {
+            let t = (x + y) as f32 / (2 * s) as f32;
+            let (mut r, mut g, mut b) = hsv(hue + (t * 40.0) as u32, 0.55 + 0.35 * (1.0 - t));
+            // 顔 (明るい丸) と目
+            let cx = s as f32 * 0.5;
+            let cy = s as f32 * (0.55 + 0.04 * (kind % 3) as f32);
+            let fr = s as f32 * (0.30 + 0.03 * (kind % 2) as f32);
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            if dx * dx + dy * dy < fr * fr {
+                (r, g, b) = (0.98, 0.88, 0.80);
+                let ey = cy - fr * 0.15;
+                for ex in [cx - fr * 0.38, cx + fr * 0.38] {
+                    let ddx = x as f32 + 0.5 - ex;
+                    let ddy = y as f32 + 0.5 - ey;
+                    if ddx * ddx + ddy * ddy * 0.5 < (fr * 0.13).powi(2) {
+                        let (er, eg, eb) = hsv(hue + 180, 0.6);
+                        (r, g, b) = (er * 0.6, eg * 0.6, eb * 0.6);
+                    }
+                }
+                // 口
+                if (dy - fr * 0.35).abs() < fr * 0.06 && dx.abs() < fr * 0.25 {
+                    (r, g, b) = (0.75, 0.35, 0.40);
+                }
+            } else if kind % 4 == 1 && dy < -fr * 0.6 && dx.abs() < fr * 1.1 {
+                // 帽子 / 髪
+                let (hr, hg, hb) = hsv(hue + 200, 0.35);
+                (r, g, b) = (hr, hg, hb);
+            } else if kind % 4 == 2 && (dx.abs() - fr * 0.8).abs() < fr * 0.25 && dy < -fr * 0.5 && dy > -fr * 1.4 {
+                // 耳
+                (r, g, b) = (0.98, 0.88, 0.80);
+            }
+            let p = ((r.clamp(0.0, 1.0) * 31.0) as u16) << 11
+                | ((g.clamp(0.0, 1.0) * 63.0) as u16) << 5
+                | (b.clamp(0.0, 1.0) * 31.0) as u16;
+            px[(y * s + x) as usize] = p;
+        }
+    }
+    px
+}
+
+struct Sample {
+    name: &'static str,
+    status: UserStatus,
+    in_game: bool,
+    place: &'static str,
+    note: &'static str,
+    icon: Option<Vec<u16>>,
+}
+
+fn samples(n: usize) -> Vec<Sample> {
+    let base: [(&str, UserStatus, bool, &str, &str); 14] = [
+        ("Mikan", UserStatus::JoinMe, true, "The Black Cat", "みんなおいで〜"),
+        ("Sora_7", UserStatus::JoinMe, true, "Japan Street", ""),
+        ("ねこまた", UserStatus::Active, true, "プライベート", "作業中"),
+        ("Kurogane", UserStatus::Active, true, "Midnight Rooftop", ""),
+        ("Hinata", UserStatus::Active, true, "フレンド+", "眠い"),
+        ("Tsukimi Dango", UserStatus::AskMe, true, "プライベート", "声かけてね"),
+        ("Yuzu", UserStatus::AskMe, true, "Movie & Chill", ""),
+        ("Aoi.", UserStatus::Busy, true, "プライベート", "撮影中"),
+        ("Pikopiko", UserStatus::Active, false, "", ""),
+        ("Shiro", UserStatus::Active, false, "", "スマホから"),
+        ("Rin", UserStatus::JoinMe, true, "Udon Party", ""),
+        ("Haru_bot", UserStatus::Active, true, "ホーム", ""),
+        ("Kotone", UserStatus::AskMe, true, "フレンド+", ""),
+        ("Natsume", UserStatus::Busy, false, "", "会議"),
+    ];
+    base.iter()
+        .cycle()
+        .take(n)
+        .enumerate()
+        .map(|(i, &(name, status, in_game, place, note))| Sample {
+            name,
+            status,
+            in_game,
+            place,
+            note,
+            // 2 人に 1 人くらいアイコンが取れなかった体にはしない (1 人だけ無し)
+            icon: if i == 4 { None } else { Some(fake_icon(64, (i as u32 * 47 + 10) % 360, i as u32)) },
+        })
+        .collect()
+}
+
+fn cards(s: &[Sample]) -> Vec<Card<'_>> {
+    s.iter()
+        .map(|s| Card {
+            name: s.name,
+            status: s.status,
+            in_game: s.in_game,
+            place: s.place,
+            note: s.note,
+            icon: s.icon.as_ref().map(|px| IconRef { size: 64, px }),
+        })
+        .collect()
+}
+
+#[test]
+fn designs_render_every_page_without_panicking() {
+    for n in [0usize, 1, 5, 6, 9, 14, 30] {
+        let s = samples(n);
+        let c = cards(&s);
+        let h = Header { online: n, favorites: 18, me: "chocolat", link: Link::Live };
+        for d in Design::ALL {
+            for page in 0..d.pages(n) + 1 {
+                let mut data = new_frame();
+                design::draw(&mut Frame(&mut data), d, &h, &c, page);
+            }
+        }
+    }
+}
+
+#[test]
+fn tiles_paginate_by_six_and_list_by_eight() {
+    assert_eq!(Design::Tiles.pages(0), 1);
+    assert_eq!(Design::Tiles.pages(6), 1);
+    assert_eq!(Design::Tiles.pages(7), 2);
+    assert_eq!(Design::List.pages(16), 2);
+    assert_eq!(Design::List.pages(17), 3);
+    assert_eq!(Design::Spotlight.pages(5), 5);
+}
+
+#[test]
+fn design_previews() {
+    let s = samples(12);
+    let c = cards(&s);
+    let live = Header { online: 12, favorites: 18, me: "chocolat", link: Link::Live };
+    for (d, name) in [(Design::Tiles, "a_tiles"), (Design::List, "b_list"), (Design::Spotlight, "c_spotlight")] {
+        for page in 0..2 {
+            let mut data = new_frame();
+            design::draw(&mut Frame(&mut data), d, &live, &c, page);
+            save_ppm(&format!("design_{name}_{page}"), &data);
+        }
+    }
+    let syncing = Header { online: 0, favorites: 18, me: "chocolat", link: Link::Syncing };
+    let mut data = new_frame();
+    design::draw(&mut Frame(&mut data), Design::Tiles, &syncing, &[], 0);
+    save_ppm("design_empty_syncing", &data);
+}
