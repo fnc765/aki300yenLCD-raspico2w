@@ -86,6 +86,9 @@ default = []
 tbyb = []
 # テスト用: ota_selftest が explicit_buy を呼ばない (ウォッチドッグで旧イメージへ戻る)。
 skip-buy = []
+# S12 以降の基板 (KiCad の S12〜S18): SD の DAT0 (MISO) が GP0 → GP19、LCD は RGB565 (B0 / R0 を
+# 配線しない) で GP7 はボタン。LCD の PIO は GP7 と GP19 を受け取らない。いまは vrc_probe だけが対応。
+board-s12 = []
 
 [profile.dev]
 debug = 2

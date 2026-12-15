@@ -41,12 +41,30 @@ cd tools/ticker-tests && VRC_PREVIEW_DIR=/tmp/vrc cargo test vrc
 - 呼び出しの間は 1.5 秒 + 0〜1 秒のゆらぎ、承認待ちは `interval` 秒ごと。429 や `slow_down` で 5 秒ずつ延ばす。
 - TLS は証明書を検証しません (`TlsVerify::None`、`ticker` の Open-Meteo と同じ)。常用版に進むときの課題。
 
+## 基板の違い (`board-s12`)
+
+KiCad の S12 以降 (S16、S18 を含む) の基板は配線が違うので、`--features board-s12` でビルドします。
+
+| 信号 | S11 まで (既定) | S12 以降 (`board-s12`) |
+|---|---|---|
+| SD DAT0 (MISO) | GP0 | GP19 (Pico パッド 25) |
+| SD CS / CMD / CLK | GP26 / GP27 / GP28 | 同じ |
+| LCD | RGB666 (GP2〜GP19) | RGB565 (B5〜B1 = GP2〜GP6、G = GP8〜GP13、R5〜R1 = GP14〜GP18)。B0 / R0 は配線なし |
+| GP7 | LCD B0 | ボタン (`vrc_probe` は使わない) |
+| GP0 / GP1 | SD DAT0 / 空き | I2C0 (`vrc_probe` は使わない) |
+| NCLK / HSYNC / VSYNC | GP20 / GP21 / GP22 | 同じ |
+
+`board-s12` では LCD の PIO に GP7 と GP19 を渡さず、出力にもしません。走査ワードの形 (18 bit) は同じで、
+B0 と R0 の 2 bit はどこにも出ません。いまこの feature に対応しているのは `vrc_probe` だけです
+(他の bin は `--features board-s12` ではビルドできない)。
+
 ## 試し方
 
 `picotool load` は ELF をそのまま書けます。今の区画と反対側に入り、1 回だけ FLASH_UPDATE で起動します。
 
 ```
-cargo build --release --bin vrc_probe
+cargo build --release --bin vrc_probe                        # S11 までの基板
+cargo build --release --bin vrc_probe --features board-s12    # S12 以降の基板
 picotool load -f -v -x target/thumbv8m.main-none-eabihf/release/vrc_probe
 ```
 
