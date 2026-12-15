@@ -55,7 +55,7 @@ KiCad の S12 以降 (S16、S18 を含む) の基板は配線が違うので、`
 | NCLK / HSYNC / VSYNC | GP20 / GP21 / GP22 | 同じ |
 
 `board-s12` では LCD の PIO に GP7 と GP19 を渡さず、出力にもしません。走査ワードの形 (18 bit) は同じで、
-B0 と R0 の 2 bit はどこにも出ません。いまこの feature に対応しているのは `vrc_probe` だけです
+B0 と R0 の 2 bit はどこにも出ません。いまこの feature に対応しているのは `vrc_probe` と `vrc_friends` だけです
 (他の bin は `--features board-s12` ではビルドできない)。
 
 ## 試し方

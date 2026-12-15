@@ -1,0 +1,76 @@
+# VRChat フレンドの常時表示 (`vrc_friends`)
+
+`vrc_friends` は、VRChat のお気に入りフレンドのうちオンラインの人を、アイコン付きのタイルで出し続ける bin です。
+`vrc_probe` (1 回だけ取る試作、[vrc-probe.md](vrc-probe.md)) を常用向けにしたものです。USB で書く (OTA 無し)。
+
+## 動き
+
+1. SD の `WIFI.TXT` で Wi-Fi に接続 (`ticker` と同じ書き方)。
+2. data 区画の最後のセクタにログイン (認証クッキーと表示名) があれば使う。無ければ LCD に QR を出し、
+   スマホで承認してもらって保存する (`/auth/device/code` → `/auth/device/status`)。
+   `GET /auth/user` が 401 なら保存を消して QR に戻る。
+3. `GET /favorites?type=friend` (100 件ずつ) と `GET /auth/user/friends?offline=false` (50 件ずつ) で一覧を作る。
+   30 分ごと、pipeline が 1 分以上切れたあと、pipeline のメッセージが大きすぎたときに読み直す。
+4. `wss://pipeline.vrchat.cloud/?authToken=…` (`GET /auth` の `token`) で friend-online / active / offline /
+   location / update を受け、すぐ一覧に反映する。60 秒黙っていれば ping、さらに黙っていればつなぎ直す
+   (5〜120 秒で倍々に待つ)。Wi-Fi が 30 秒戻らなければ Wi-Fi からやり直す。
+5. アイコン: `userIcon` → `profilePicOverrideThumbnail` → `currentAvatarThumbnailImageUrl` の順に選び、
+   `api.vrchat.cloud` の画像は `/image/file_…/<版>/128` を取る (リダイレクトは 3 回まで。クッキーは
+   `api.vrchat.cloud` にだけ送る)。PNG を 40×40 に縮め、data 区画のセクタ 1〜(最後-1) にキャッシュする
+   (1 枠 3328 B、最大 64 枠、古いものから上書き)。PNG 以外 (JPEG など) は頭文字の丸になる。
+6. ワールド名は `GET /worlds/{id}` で少しずつ取り、24 件まで覚える。
+7. 画面はタイル (6 人ずつ、8 秒ごとにページを送る)。ヘッダの点は pipeline の状態 (つながっている / つなぎ中 / 切れている)。
+
+要求の間は 1.5 秒 + ゆらぎ (0〜1 秒) をあけ、429 なら 2 分休む。
+
+## ボタン (`board-s12` だけ)
+
+| 操作 | 動き |
+|------|------|
+| GP7 を短く押す | 次のページ |
+| GP7 を 3 秒押す | ログアウト (`PUT /logout`、フラッシュの保存を消して QR に戻る) |
+
+S11 までの基板は GP7 が LCD の線なのでボタンはありません。ログアウトしたいときは `picotool erase` で
+data 区画を消すか、VRChat の Web でセッションを切ってください (次に 401 を受けて QR に戻ります)。
+
+## フラッシュの使い方 (data 区画)
+
+| 場所 | 中身 |
+|------|------|
+| セクタ 0 | `ticker` の設定 (触らない) |
+| セクタ 1〜(最後-1) | アイコンのキャッシュ (`src/vrc/store.rs` の `IconSlot`) |
+| 最後のセクタ | ログイン (`TokenRecord`、"VRCT"、CRC 付き) |
+
+認証クッキーは平文で入っています (Wi-Fi のパスワードと同じく `picotool` で読めます)。
+
+## RAM
+
+フレームバッファ 2 面で 225 KB。PNG の展開 55 KB、REST と pipeline の TLS バッファが各 30 KB 強、一覧 25 KB ほど。
+お気に入りの ID は 64 bit のハッシュで持つ (`api::user_key`)。`.bss` は約 470 KB で、スタックに 45 KB ほど残る
+(`llvm-size -A` で確かめる)。
+
+## ファイル
+
+| ファイル | 中身 |
+|----------|------|
+| `src/bin/vrc_friends.rs` | 接続、ログインの保存、pipeline と REST と画面とボタンの並行処理 |
+| `src/vrc/design.rs` | タイル (と、試した一覧・スポットライト) の描画 |
+| `src/vrc/pipeline.rs` | pipeline のメッセージ (二重に JSON になった content) の読み方 |
+| `src/vrc/ws.rs` | WebSocket のハンドシェイクとフレーム |
+| `src/vrc/png.rs` | 少ない RAM で PNG を読んで 40×40 にする |
+| `src/vrc/store.rs` / `flash_store.rs` | ログインとアイコンのフラッシュ上の形と読み書き |
+
+テストは `tools/ticker-tests` (`vrc_live_tests.rs`、`vrc_tests.rs`)。
+
+## 試し方
+
+```
+cargo build --release --bin vrc_friends                        # S11 までの基板
+cargo build --release --bin vrc_friends --features board-s12    # S12 以降の基板
+picotool load -f -v -x target/thumbv8m.main-none-eabihf/release/vrc_friends
+```
+
+## まだ確かめていないこと
+
+- アイコンの取得 (リダイレクト先が TLS 1.3 で話せるか、画像が PNG で来るか) は実機で確かめる。
+- pipeline のメッセージの大きさ (10 KB を超えると読み直しになる)。
