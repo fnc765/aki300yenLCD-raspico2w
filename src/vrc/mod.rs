@@ -7,7 +7,9 @@
 //! - `json_scan`: 大きな応答を流しながら読む
 //! - `api`: 応答の解釈、要求の組み立て (純粋、ホストでテストする)
 //! - `screen`: 画面 (純粋、ホストで見本の画像を作る)
+//! - `design`: 常時表示版の画面 (アイコン付き、3 案)
 
 pub mod api;
 pub mod json_scan;
+pub mod design;
 pub mod screen;
