@@ -23,5 +23,6 @@ pub mod supervisor;
 pub mod ticker;
 pub mod ui;
 pub mod usb_reset;
+pub mod vrc;
 pub mod web;
 pub mod wifi;

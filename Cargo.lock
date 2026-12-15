@@ -2544,6 +2544,7 @@ dependencies = [
  "panic-probe",
  "pio",
  "pio-proc",
+ "qrcodegen-no-heap",
  "rand_chacha 0.10.0",
  "rand_core 0.10.1",
  "reqwless",

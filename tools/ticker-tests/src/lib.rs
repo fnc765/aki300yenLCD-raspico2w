@@ -747,3 +747,21 @@ mod tests {
         assert_eq!(kib(0).as_str(), "0.0K");
     }
 }
+
+/// VRChat のフレンド表示の試作 (`vrc_probe`) の純粋な部品。`api` は `super::json_scan` を使うので同じ道筋を用意する
+#[path = "../../../src/vrc/json_scan.rs"]
+pub mod vrc_json_scan;
+pub use vrc_json_scan as json_scan;
+#[path = "../../../src/vrc/api.rs"]
+pub mod vrc_api;
+/// `screen` は `super::api` を使うので、これも同じ道筋を用意する
+pub use vrc_api as api;
+#[path = "../../../src/vrc/screen.rs"]
+pub mod vrc_screen;
+pub mod vrc {
+    pub use super::vrc_api as api;
+    pub use super::vrc_json_scan as json_scan;
+    pub use super::vrc_screen as screen;
+}
+#[cfg(test)]
+mod vrc_tests;
