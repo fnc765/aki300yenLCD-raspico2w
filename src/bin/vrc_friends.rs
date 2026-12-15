@@ -42,6 +42,7 @@ use embassy_usb::UsbDevice;
 use embedded_io_async::{Read, Write};
 use heapless::{String, Vec};
 use pico2w_300yen_lcd::lcd::display::{Display, DisplayPins, FrameIrqHandler};
+use pico2w_300yen_lcd::noinline::noinline;
 use pico2w_300yen_lcd::ota::slot::OtaFlash;
 use pico2w_300yen_lcd::sdcard::init_sd;
 use pico2w_300yen_lcd::usb_reset::build_usb_device;
@@ -62,7 +63,10 @@ use reqwless::client::{HttpClient, TlsConfig, TlsVerify};
 use reqwless::headers::ContentType;
 use reqwless::request::{Method, RequestBuilder};
 use static_cell::StaticCell;
-use {defmt_rtt as _, panic_probe as _};
+use pico2w_300yen_lcd::boot_trace::{self, Stage, Trace};
+use pico2w_300yen_lcd::image_def::{IMAGE_DEF_MAJOR, IMAGE_DEF_MINOR};
+use pico2w_300yen_lcd::supervisor;
+use defmt_rtt as _;
 
 pico2w_300yen_lcd::firmware_image_def!();
 
@@ -72,6 +76,80 @@ bind_interrupts!(struct Irqs {
     DMA_IRQ_1 => FrameIrqHandler;
     USBCTRL_IRQ => UsbInterruptHandler<USB>;
 });
+
+// ============================================================
+// 止まったとき: 記録してリセット (ticker と同じ。次の起動が画面に理由を出す)
+// ============================================================
+
+/// panic: 行番号と `&Location` のアドレスを WATCHDOG の SCRATCH に残してリセット
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    cortex_m::interrupt::disable();
+    let (line, location) = info
+        .location()
+        .map_or((0, 0), |l| (l.line(), l as *const core::panic::Location<'_> as u32));
+    boot_trace::fault_with(Stage::Panic, line, location);
+    defmt::error!("{}", defmt::Display2Format(info));
+    supervisor::reset_now()
+}
+
+/// HardFault: PC / LR と、スタック溢れ (MSPLIM を越えた) かどうかを残してリセット
+#[cortex_m_rt::exception]
+unsafe fn HardFault(frame: &cortex_m_rt::ExceptionFrame) -> ! {
+    // Safety: SCB の CFSR (0xE000_ED28) を読むだけ
+    let cfsr = unsafe { core::ptr::read_volatile(0xE000_ED28 as *const u32) };
+    let stage = if cfsr & (1 << 20) != 0 { Stage::StackOverflow } else { Stage::HardFault };
+    boot_trace::fault_with(stage, frame.pc(), frame.lr());
+    supervisor::reset_now()
+}
+
+/// 登録していない割り込み
+#[cortex_m_rt::exception]
+unsafe fn DefaultHandler(irqn: i16) -> ! {
+    boot_trace::fault_with(Stage::UnhandledIrq, irqn as i32 as u32, 0);
+    supervisor::reset_now()
+}
+
+unsafe extern "C" {
+    static __srodata: u8;
+    static __erodata: u8;
+}
+
+/// 前回この版が異常終了していれば、その説明 (1 行)
+fn last_crash(trace: &Trace) -> Option<String<96>> {
+    if !trace.stage.is_some_and(Stage::is_fault) || u16::from(trace.major) != IMAGE_DEF_MAJOR || trace.minor != IMAGE_DEF_MINOR {
+        return None;
+    }
+    let mut line: String<96> = String::new();
+    match trace.stage {
+        Some(Stage::Panic) => {
+            let _ = write!(line, "panic {}:{}", panic_file(trace).unwrap_or("?"), trace.info);
+        }
+        _ => {
+            let _ = write!(line, "{} pc={:08x} lr={:08x}", trace.stage_label(), trace.info, trace.extra);
+        }
+    }
+    Some(line)
+}
+
+/// panic の記録 (SCRATCH0 = `&Location` のアドレス) からファイル名を取り出す (ticker と同じ確かめ方)
+fn panic_file(trace: &Trace) -> Option<&'static str> {
+    let lo = &raw const __srodata as usize;
+    let hi = &raw const __erodata as usize;
+    let p = trace.extra as usize;
+    let size = core::mem::size_of::<core::panic::Location<'static>>();
+    if p < lo || p + size > hi || !p.is_multiple_of(core::mem::align_of::<core::panic::Location<'static>>()) {
+        return None;
+    }
+    // Safety: 同じイメージの .rodata 内の、panic ハンドラが記録した `Location` のアドレス (上で範囲と整列を確認)
+    let location = unsafe { &*(p as *const core::panic::Location<'static>) };
+    if location.line() != trace.info {
+        return None;
+    }
+    let file = location.file();
+    let fp = file.as_ptr() as usize;
+    (fp >= lo && fp + file.len() <= hi && file.len() <= 256).then_some(file)
+}
 
 #[embassy_executor::task]
 async fn usb_task(mut device: UsbDevice<'static, UsbDriver<'static, USB>>) -> ! {
@@ -400,9 +478,24 @@ async fn pace(last: &mut Instant) {
     Timer::at(*last + CALL_GAP + jitter).await;
 }
 
-/// API (`BASE + path`) を呼び、JSON をイベントにして `on` に渡す
+/// API (`BASE + path`) を呼び、JSON をイベントにして `on` に渡す。
+/// poll は別の関数で (`noinline`)。呼び出し元のフレームに TLS の経路を重ねない (docs/ticker.md §7.1)
 #[allow(clippy::too_many_arguments)]
-async fn call_api(
+fn call_api<'a>(
+    last: &'a mut Instant,
+    net: &'a Net<'a>,
+    bufs: &'a mut RestBufs,
+    method: Method,
+    path: &'a str,
+    body: Option<&'a [u8]>,
+    cookie: Option<&'a str>,
+    on: impl FnMut(&Event<'_>) + 'a,
+) -> impl Future<Output = Result<Reply, CallError>> + 'a {
+    noinline(call_api_inner(last, net, bufs, method, path, body, cookie, on))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call_api_inner(
     last: &mut Instant,
     net: &Net<'_>,
     bufs: &mut RestBufs,
@@ -417,7 +510,7 @@ async fn call_api(
     bufs.url.push_str(path).map_err(|_| CallError::Http)?;
     pace(last).await;
     let mut scanner = Scanner::new();
-    let result = with_timeout(CALL_TIMEOUT, call(net, bufs, method, body, cookie, |chunk| scanner.feed(chunk, |e| on(&e))))
+    let result = with_timeout(CALL_TIMEOUT, noinline(call(net, bufs, method, body, cookie, |chunk| scanner.feed(chunk, |e| on(&e)))))
         .await
         .unwrap_or(Err(CallError::Timeout));
     scanner.finish(|e| on(&e));
@@ -432,6 +525,10 @@ async fn call_api(
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
+    // 前回の異常終了の記録を読んでから、この起動の記録を始める。スタックを越えたら HardFault にする
+    let crash = boot_trace::read().as_ref().and_then(last_crash);
+    boot_trace::arm();
+    supervisor::set_stack_limit();
     // Safety: HEAP_MEM は他から参照されない。init は 1 回だけ。
     unsafe { pico2w_300yen_lcd::heap::init(&mut *addr_of_mut!(HEAP_MEM)) };
 
@@ -474,8 +571,17 @@ async fn main(spawner: Spawner) {
         dma_ch2: p.DMA_CH2,
         dma_ch3: p.DMA_CH3,
     });
-    draw_message(&mut frame(&mut display), TITLE, &["起動中…"], CYAN);
+    match &crash {
+        Some(c) => {
+            defmt::warn!("last reset: {}", c.as_str());
+            draw_message(&mut frame(&mut display), "前回止まって再起動した", &[c, "起動中…"], YELLOW);
+        }
+        None => draw_message(&mut frame(&mut display), TITLE, &["起動中…"], CYAN),
+    }
     display.start(Irqs);
+    if crash.is_some() {
+        Timer::after_secs(5).await;
+    }
 
     // GP7 のボタン (S12 以降の基板。古い基板では GP7 は LCD の線)
     #[cfg(feature = "board-s12")]
@@ -569,7 +675,7 @@ async fn main(spawner: Spawner) {
         };
         let record = match saved {
             Some(r) => r,
-            None => match qr_login(&mut display, &net, rest, &mut last).await {
+            None => match noinline(qr_login(&mut display, &net, rest, &mut last)).await {
                 Ok(r) => {
                     match &area {
                         Some(a) => {
@@ -631,22 +737,23 @@ async fn main(spawner: Spawner) {
         icons.borrow_mut().clear_failed();
 
         // --- 常時表示 ---
-        let end = {
-            let session = select4(
-                pipeline_loop(&net, wsb, &pipe_token, shared, stack),
-                rest_loop(&net, rest, &mut last, &cookie, shared, icons, &mut flash, png),
-                display_loop(&mut display, shared, icons),
-                #[cfg(feature = "board-s12")]
-                button_loop(&mut button, shared),
-                #[cfg(not(feature = "board-s12"))]
-                core::future::pending::<End>(),
-            )
-            .await;
-            match session {
-                Either4::First(e) | Either4::Second(e) | Either4::Fourth(e) => e,
-                Either4::Third(never) => match never {},
-            }
-        };
+        let end = noinline(session(
+            &net,
+            wsb,
+            &pipe_token,
+            stack,
+            rest,
+            &mut last,
+            &cookie,
+            shared,
+            icons,
+            &mut flash,
+            png,
+            &mut display,
+            #[cfg(feature = "board-s12")]
+            &mut button,
+        ))
+        .await;
         defmt::info!("session end: {:?}", end);
         match end {
             End::AuthCheck | End::WifiLost => {}
@@ -657,6 +764,40 @@ async fn main(spawner: Spawner) {
                 forget(&mut flash, &area, &mut ram_token);
             }
         }
+    }
+}
+
+/// 常時表示の間 (pipeline / REST / 画面 / ボタンを並べて動かす)。どれかが終われば終わる。
+/// 各ループの poll は `noinline` で別の関数にし、最深経路をいちばん深いループ 1 本分にする
+#[allow(clippy::too_many_arguments)]
+async fn session(
+    net: &Net<'_>,
+    wsb: &mut WsBufs,
+    pipe_token: &str,
+    stack: Stack<'_>,
+    rest: &mut RestBufs,
+    last: &mut Instant,
+    cookie: &str,
+    shared: &RefCell<Shared>,
+    icons: &RefCell<IconCache>,
+    flash: &mut OtaFlash,
+    png: &mut PngIcon,
+    display: &mut Display,
+    #[cfg(feature = "board-s12")] button: &mut embassy_rp::gpio::Input<'_>,
+) -> End {
+    let result = select4(
+        noinline(pipeline_loop(net, wsb, pipe_token, shared, stack)),
+        noinline(rest_loop(net, rest, last, cookie, shared, icons, flash, png)),
+        noinline(display_loop(display, shared, icons)),
+        #[cfg(feature = "board-s12")]
+        noinline(button_loop(button, shared)),
+        #[cfg(not(feature = "board-s12"))]
+        core::future::pending::<End>(),
+    )
+    .await;
+    match result {
+        Either4::First(e) | Either4::Second(e) | Either4::Fourth(e) => e,
+        Either4::Third(never) => match never {},
     }
 }
 
@@ -788,7 +929,7 @@ async fn pipeline_loop(net: &Net<'_>, wb: &mut WsBufs, token: &str, shared: &Ref
     let mut down_since: Option<Instant> = None;
     loop {
         set_link(shared, if failures >= 3 { Link::Offline } else { Link::Syncing });
-        match pipeline_session(net, wb, token, shared, &mut down_since).await {
+        match noinline(pipeline_session(net, wb, token, shared, &mut down_since)).await {
             Session::WasLive => {
                 failures = 0;
                 backoff = PIPELINE_BACKOFF_MIN;
@@ -1028,7 +1169,7 @@ async fn rest_loop(
             s.need_resync || Instant::now() >= next_resync
         };
         if due {
-            let result = resync(net, bufs, last, cookie, shared).await;
+            let result = noinline(resync(net, bufs, last, cookie, shared)).await;
             {
                 let mut s = shared.borrow_mut();
                 s.syncing = false;
@@ -1061,7 +1202,7 @@ async fn rest_loop(
             })
         };
         if let Some((request, url)) = icon_job {
-            match fetch_icon(net, bufs, last, cookie, &request, &url, png).await {
+            match noinline(fetch_icon(net, bufs, last, cookie, &request, &url, png)).await {
                 Ok(pixels) => {
                     let s = shared.borrow();
                     let in_use = |key: &str| s.friends.iter().any(|f| api::icon_request(&f.icon).is_some_and(|r| r.key == key));
@@ -1214,13 +1355,13 @@ async fn fetch_icon<'p>(
         let to_api = bufs.url.starts_with("https://api.vrchat.cloud/");
         let result = with_timeout(
             Duration::from_secs(45),
-            call(net, bufs, Method::GET, None, to_api.then_some(cookie), |chunk| {
+            noinline(call(net, bufs, Method::GET, None, to_api.then_some(cookie), |chunk| {
                 if error.is_none()
                     && let Err(e) = png.feed(chunk)
                 {
                     error = Some(e);
                 }
-            }),
+            })),
         )
         .await
         .unwrap_or(Err(CallError::Timeout));
