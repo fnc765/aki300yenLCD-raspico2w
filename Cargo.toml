@@ -72,6 +72,8 @@ embedded-nal-async = "0.9"
 sha2 = { version = "0.10", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }
 serde-json-core = { version = "0.6", default-features = false }
+# vrc_probe の QR (rs-matter が既に使っている版と同じ、ヒープ不要)
+qrcodegen-no-heap = "1.8"
 
 [build-dependencies]
 # 設定ページ (web/settings/index.html) を build.rs で gzip にする (0.5.0〜)
@@ -141,6 +143,11 @@ path = "src/bin/sd_bmp_viewer.rs"
 [[bin]]
 name = "wifi_status"
 path = "src/bin/wifi_status.rs"
+
+# VRChat の試作: QR ログインとお気に入りフレンドのオンライン一覧 (USB で書く試験用、OTA には載せない)
+[[bin]]
+name = "vrc_probe"
+path = "src/bin/vrc_probe.rs"
 
 [[bin]]
 name = "ota_selftest"

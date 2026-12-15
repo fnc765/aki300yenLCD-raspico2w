@@ -1,0 +1,301 @@
+//! `src/vrc/` (VRChat のフレンド表示の試作) のテスト
+
+use crate::vrc::api::*;
+use crate::vrc::json_scan::{Event, Kind, Scanner};
+
+/// 全部のイベントを文字列にして集める (断片の大きさを変えて同じになるかを見る)
+fn events(text: &[u8], chunk: usize) -> Vec<String> {
+    let mut sc = Scanner::new();
+    let mut out = Vec::new();
+    for part in text.chunks(chunk) {
+        sc.feed(part, |e| out.push(format!("{e:?}")));
+    }
+    sc.finish(|e| out.push(format!("{e:?}")));
+    out
+}
+
+fn feed_all(text: &[u8], chunk: usize, mut f: impl FnMut(&Event<'_>)) {
+    let mut sc = Scanner::new();
+    for part in text.chunks(chunk) {
+        sc.feed(part, |e| f(&e));
+    }
+    sc.finish(|e| f(&e));
+}
+
+#[test]
+fn scanner_reports_depth_keys_and_values() {
+    let json = br#"{"a":"x","n":12,"o":{"b":true,"arr":["p",null,{"c":"d"}]},"z":-1.5e3}"#;
+    let ev = events(json, 1000);
+    let expect = [
+        "Start { kind: Object, depth: 1, key: \"\" }",
+        "Str { depth: 1, key: \"a\", value: \"x\", truncated: false }",
+        "Lit { depth: 1, key: \"n\", value: \"12\" }",
+        "Start { kind: Object, depth: 2, key: \"o\" }",
+        "Lit { depth: 2, key: \"b\", value: \"true\" }",
+        "Start { kind: Array, depth: 3, key: \"arr\" }",
+        "Str { depth: 3, key: \"\", value: \"p\", truncated: false }",
+        "Lit { depth: 3, key: \"\", value: \"null\" }",
+        "Start { kind: Object, depth: 4, key: \"\" }",
+        "Str { depth: 4, key: \"c\", value: \"d\", truncated: false }",
+        "End { kind: Object, depth: 4 }",
+        "End { kind: Array, depth: 3 }",
+        "End { kind: Object, depth: 2 }",
+        "Lit { depth: 1, key: \"z\", value: \"-1.5e3\" }",
+        "End { kind: Object, depth: 1 }",
+    ];
+    assert_eq!(ev, expect);
+}
+
+#[test]
+fn scanner_is_independent_of_chunk_boundaries() {
+    let json = "{ \"name\" : \"ちょこ\\u3061\\ud83c\\udf6b\\n\\\"q\\\"\", \"list\" : [ 1 , 2 ] , \"x\":{} }".as_bytes();
+    let whole = events(json, json.len());
+    for chunk in 1..8 {
+        assert_eq!(events(json, chunk), whole, "chunk {chunk}");
+    }
+    assert!(whole.iter().any(|e| e.contains("value: \"ちょこち🍫\\n\\\"q\\\"\"")), "{whole:?}");
+}
+
+#[test]
+fn scanner_truncates_long_strings_on_char_boundary() {
+    let long = format!("a{}", "あ".repeat(100)); // 301 バイト
+    let json = format!("{{\"k\":\"{long}\",\"after\":\"ok\"}}");
+    let mut got = Vec::new();
+    feed_all(json.as_bytes(), 7, |e| {
+        if let Event::Str { key, value, truncated, .. } = e {
+            got.push((key.to_string(), value.to_string(), *truncated));
+        }
+    });
+    assert_eq!(got[0].0, "k");
+    assert!(got[0].2);
+    assert_eq!(got[0].1.len(), 190); // 192 を超えず、文字の途中で切らない (1 + 3 × 63)
+    assert!(got[0].1.chars().skip(1).all(|c| c == 'あ'));
+    assert_eq!(got[1], ("after".into(), "ok".into(), false));
+}
+
+#[test]
+fn scanner_survives_garbage() {
+    let mut sc = Scanner::new();
+    let junk: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
+    sc.feed(&junk, |_| {});
+    sc.feed(b"]]]]}}}}\\u", |_| {});
+    sc.reset();
+    let mut n = 0;
+    sc.feed(br#"{"a":1}"#, |_| n += 1);
+    assert_eq!(n, 3);
+}
+
+/// 仕様の例 (responses/authentication/DeviceCodeResponse.yaml)
+const DEVICE_CODE: &str = r#"{"deviceCode":"dc_gTCSGMaSlmuq5Yr7smfMVJrn3Ugp2seK","expiresIn":300,"interval":5,"userCode":"U4RQANX4","verificationUrl":"https://vrchat.com/home/device","verificationUrlComplete":"https://vrchat.com/home/device?code=U4RQANX4&source=app"}"#;
+
+#[test]
+fn device_code_is_parsed() {
+    let mut dc = DeviceCode::default();
+    feed_all(DEVICE_CODE.as_bytes(), 9, |e| dc.on_event(e));
+    assert!(dc.is_valid());
+    assert_eq!(dc.device_code, "dc_gTCSGMaSlmuq5Yr7smfMVJrn3Ugp2seK");
+    assert_eq!(dc.user_code, "U4RQANX4");
+    assert_eq!(dc.url, "https://vrchat.com/home/device");
+    assert_eq!(dc.url_complete, "https://vrchat.com/home/device?code=U4RQANX4&source=app");
+    assert_eq!((dc.expires_in, dc.interval, dc.poll_secs(), dc.lifetime_secs()), (300, 5, 5, 300));
+    assert_eq!(status_body(&dc.device_code).unwrap(), r#"{"deviceCode":"dc_gTCSGMaSlmuq5Yr7smfMVJrn3Ugp2seK"}"#);
+}
+
+#[test]
+fn device_code_rejects_odd_values() {
+    let mut dc = DeviceCode::default();
+    feed_all(br#"{"deviceCode":"dc_x\"}","userCode":"A","verificationUrlComplete":"https://evil.example/"}"#, 64, |e| dc.on_event(e));
+    assert!(!dc.is_valid());
+    assert!(status_body("a\"b").is_none());
+    assert!(status_body("").is_none());
+    assert_eq!(DeviceCode::default().poll_secs(), 5);
+}
+
+fn status_of(json: &str) -> StatusReader {
+    let mut r = StatusReader::default();
+    feed_all(json.as_bytes(), 5, |e| r.on_event(e));
+    r
+}
+
+#[test]
+fn device_status_is_classified() {
+    assert_eq!(status_of(r#"{"status":"pending"}"#).status, DeviceStatus::Pending);
+    assert_eq!(
+        status_of(r#"{"error":{"message":"authorization_pending","status_code":400}}"#).status,
+        DeviceStatus::Pending
+    );
+    assert_eq!(status_of(r#"{"error":{"message":"slow_down","status_code":400}}"#).status, DeviceStatus::SlowDown);
+    assert_eq!(status_of(r#"{"error":{"message":"expired_token","status_code":400}}"#).status, DeviceStatus::Expired);
+    assert_eq!(status_of(r#"{"weird":1}"#).status, DeviceStatus::Unknown);
+    let approved = status_of(
+        r#"{"user":{"id":"usr_1","pastDisplayNames":[{"displayName":"old"}],"displayName":"ちょこ☆","status":"active"}}"#,
+    );
+    assert_eq!(approved.status, DeviceStatus::Approved);
+    assert_eq!(approved.display_name, "ちょこ☆");
+}
+
+#[test]
+fn auth_cookie_is_extracted() {
+    let set = "auth=authcookie_00000000-0000-0000-0000-000000000000; Max-Age=31556952; Path=/; Expires=Tue, 26 Oct 2027 03:41:38 GMT; HttpOnly; SameSite=Lax";
+    assert_eq!(auth_cookie(set), Some("authcookie_00000000-0000-0000-0000-000000000000"));
+    assert_eq!(auth_cookie("auth=; Max-Age=0"), None);
+    assert_eq!(auth_cookie("twoFactorAuth=abc; Path=/"), None);
+    assert_eq!(auth_cookie("authx=abc"), None);
+    assert_eq!(auth_cookie("auth=a b"), None);
+    assert_eq!(cookie_header("authcookie_1").unwrap(), "auth=authcookie_1");
+}
+
+#[test]
+fn favorites_collect_friend_ids_and_groups() {
+    let page = r#"[
+      {"favoriteId":"usr_aaaaaaaa-0000-0000-0000-000000000001","id":"fvrt_1","tags":["group_0"],"type":"friend"},
+      {"favoriteId":"usr_aaaaaaaa-0000-0000-0000-000000000002","id":"fvrt_2","tags":["group_1","group_2"],"type":"friend"},
+      {"favoriteId":"wrld_x","id":"fvrt_3","tags":["worlds1"],"type":"world"},
+      {"favoriteId":"usr_aaaaaaaa-0000-0000-0000-000000000001","id":"fvrt_4","tags":["group_2"],"type":"friend"}
+    ]"#;
+    let mut fav = Favorites::default();
+    let mut r = FavoritesReader::default();
+    feed_all(page.as_bytes(), 13, |e| r.on_event(e, &mut fav));
+    assert_eq!(r.entries, 4);
+    assert_eq!(fav.ids.len(), 2);
+    assert!(fav.contains("usr_aaaaaaaa-0000-0000-0000-000000000002"));
+    assert_eq!(fav.per_group, [1, 1, 1]);
+}
+
+#[test]
+fn friends_keep_only_favorites_and_sort() {
+    let mut fav = Favorites::default();
+    fav.ids.push("usr_b".try_into().unwrap()).unwrap();
+    fav.ids.push("usr_c".try_into().unwrap()).unwrap();
+    fav.ids.push("usr_d".try_into().unwrap()).unwrap();
+    let page = r#"[
+      {"id":"usr_a","displayName":"A","status":"join me","location":"wrld_1:1","tags":["x"],"bio":"long \"text\""},
+      {"id":"usr_b","displayName":"Bさん","status":"busy","location":"private","tags":[]},
+      {"id":"usr_c","displayName":"C","status":"active","location":"offline"},
+      {"id":"usr_d","displayName":"D","status":"join me","location":"wrld_2:5~private"}
+    ]"#;
+    let mut out = heapless::Vec::<OnlineFriend, ONLINE_MAX>::new();
+    let mut r = FriendsReader::default();
+    feed_all(page.as_bytes(), 3, |e| r.on_event(e, &fav, &mut out));
+    assert_eq!((r.entries, r.matched), (4, 3));
+    sort_online(&mut out);
+    let names: Vec<&str> = out.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["D", "Bさん", "C"]);
+    assert!(out[0].in_game && out[1].in_game && !out[2].in_game);
+    assert_eq!(out[1].status, UserStatus::Busy);
+}
+
+#[test]
+fn error_message_is_read() {
+    let mut r = ErrorReader::default();
+    feed_all(br#"{"error":{"message":"\"Missing Credentials\"","status_code":401}}"#, 4, |e| r.on_event(e));
+    assert_eq!(r.message, "\"Missing Credentials\"");
+}
+
+#[test]
+fn user_agent_names_app_and_contact() {
+    assert!(USER_AGENT.starts_with("aki300yenLCD-vrc-probe/"));
+    assert!(USER_AGENT.contains(" https://github.com/"));
+    let _ = Kind::Object;
+}
+
+// ------------------------------------------------------------
+// 画面 (`vrc::screen`)。VRC_PREVIEW_DIR があればそこに PPM で書き出す (見本の画像)
+// ------------------------------------------------------------
+
+use crate::vrc::screen::{self, Frame, HEIGHT, WIDTH};
+
+fn new_frame() -> Vec<u16> {
+    vec![0u16; (WIDTH * HEIGHT) as usize]
+}
+
+fn save_ppm(name: &str, data: &[u16]) {
+    let Ok(dir) = std::env::var("VRC_PREVIEW_DIR") else { return };
+    let mut out = format!("P6\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
+    for &p in data {
+        let r = ((p >> 11) & 0x1f) as u32 * 255 / 31;
+        let g = ((p >> 5) & 0x3f) as u32 * 255 / 63;
+        let b = (p & 0x1f) as u32 * 255 / 31;
+        out.extend([r as u8, g as u8, b as u8]);
+    }
+    std::fs::write(format!("{dir}/{name}.ppm"), out).unwrap();
+}
+
+fn sample_code() -> DeviceCode {
+    let mut code = DeviceCode::default();
+    feed_all(DEVICE_CODE.as_bytes(), 7, |e| code.on_event(e));
+    assert!(code.is_valid());
+    code
+}
+
+fn friend(id: &str, name: &str, status: UserStatus, in_game: bool) -> OnlineFriend {
+    OnlineFriend { id: id.try_into().unwrap(), name: name.try_into().unwrap(), status, in_game }
+}
+
+#[test]
+fn login_screen_draws_a_qr_on_the_left() {
+    let code = sample_code();
+    let mut data = new_frame();
+    screen::draw_login(&mut Frame(&mut data), &code, 287, "承認を待っています…");
+    save_ppm("login", &data);
+    // QR の白い余白が左上 (2..) にあり、真ん中あたりに黒いマスもある
+    let at = |x: i32, y: i32| data[(y * WIDTH + x) as usize];
+    let white_cells = (0..96).filter(|&y| at(4, y) == screen::WHITE).count();
+    assert!(white_cells > 60, "QR の白い余白が無い: {white_cells}");
+    let black_in_qr = (10..80).flat_map(|y| (10..80).map(move |x| (x, y))).filter(|&(x, y)| at(x, y) == screen::BLACK).count();
+    assert!(black_in_qr > 500, "QR のマスが無い: {black_in_qr}");
+    // 右側に文字がある
+    assert!(data.iter().skip(100).any(|&p| p == screen::YELLOW));
+}
+
+#[test]
+fn qr_fits_the_screen_for_long_urls() {
+    // verificationUrlComplete が長くなっても Version 8 / 96 px に収まるか
+    let url = format!("https://vrchat.com/home/device?code={}", "A".repeat(60));
+    let mut data = new_frame();
+    let w = screen::draw_qr(&mut Frame(&mut data), &url, 0);
+    assert!(w > 0 && w <= HEIGHT, "{w}");
+}
+
+#[test]
+fn result_screen_lists_friends_and_overflow() {
+    let mut favorites = Favorites::default();
+    let mut online = Vec::new();
+    let names = [
+        ("ちょこ☆", UserStatus::JoinMe, true),
+        ("Alice", UserStatus::Active, true),
+        ("ぼぶ", UserStatus::AskMe, true),
+        ("Carol_VR", UserStatus::Busy, true),
+        ("でいぶ", UserStatus::Active, false),
+        ("Eve", UserStatus::JoinMe, false),
+        ("ふらんく", UserStatus::Active, true),
+        ("Grace", UserStatus::AskMe, false),
+        ("はなこ", UserStatus::Active, true),
+        ("Ivan", UserStatus::Busy, false),
+        ("じゅん", UserStatus::Active, true),
+        ("Kate", UserStatus::JoinMe, true),
+        ("Leo", UserStatus::Active, false),
+        ("みく", UserStatus::Active, true),
+    ];
+    for (i, (name, status, in_game)) in names.iter().enumerate() {
+        let id = format!("usr_{i:08}-0000-0000-0000-000000000000");
+        favorites.ids.push(id.as_str().try_into().unwrap()).unwrap();
+        online.push(friend(&id, name, *status, *in_game));
+    }
+    sort_online(&mut online);
+    let mut data = new_frame();
+    screen::draw_result(&mut Frame(&mut data), "fnc", &favorites, &online, true);
+    save_ppm("result_many", &data);
+    // 3 列目の最後のマスに「ほか N人」(灰色) がある
+    assert!(data.iter().any(|&p| p == screen::GREY));
+
+    let mut data = new_frame();
+    screen::draw_result(&mut Frame(&mut data), "fnc", &favorites, &online[..5], true);
+    save_ppm("result_few", &data);
+    let mut data = new_frame();
+    screen::draw_result(&mut Frame(&mut data), "fnc", &favorites, &[], true);
+    save_ppm("result_none", &data);
+    let mut data = new_frame();
+    screen::draw_message(&mut Frame(&mut data), "うまくいかなかった", &["HTTP 429 (混んでいるみたい)", "60 秒後にやり直すね"], screen::RED);
+    save_ppm("error", &data);
+}
