@@ -74,6 +74,8 @@ serde = { version = "1", default-features = false, features = ["derive"] }
 serde-json-core = { version = "0.6", default-features = false }
 # vrc_probe の QR (rs-matter が既に使っている版と同じ、ヒープ不要)
 qrcodegen-no-heap = "1.8"
+# vrc_friends のアイコン (PNG) の inflate (ヒープ不要の core だけ)
+miniz_oxide = { version = "0.8", default-features = false }
 
 [build-dependencies]
 # 設定ページ (web/settings/index.html) を build.rs で gzip にする (0.5.0〜)

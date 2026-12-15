@@ -32,7 +32,7 @@ pub const FAVORITE_GROUPS: usize = 3;
 pub type UserId = String<USER_ID_MAX>;
 pub type Name = String<NAME_MAX>;
 
-fn copy_str<const N: usize>(dst: &mut String<N>, src: &str) {
+pub(crate) fn copy_str<const N: usize>(dst: &mut String<N>, src: &str) {
     dst.clear();
     let mut end = src.len().min(N);
     while !src.is_char_boundary(end) {
@@ -315,6 +315,141 @@ pub struct OnlineFriend {
     pub status: UserStatus,
     /// ゲームの中 (location が offline でない) か、Web / スマホだけか
     pub in_game: bool,
+    /// 一言 (`statusDescription`)
+    pub note: Note,
+    /// いるワールド (`wrld_…`)。見えないときは空
+    pub world: WorldId,
+    /// インスタンスの種類
+    pub place: Place,
+    /// アイコンの元の URL ([`pick_icon`] で選んだもの)。無ければ空
+    pub icon: IconUrl,
+}
+
+/// 一言 (VRChat は 32 文字まで。UTF-8 で長くなるので余裕を持つ)
+pub type Note = String<96>;
+/// `wrld_` + UUID = 41 文字
+pub type WorldId = String<48>;
+/// ワールド名
+pub type WorldName = String<64>;
+/// 画像の URL (`https://api.vrchat.cloud/api/1/file/file_<uuid>/<版>/file` で 100 文字ほど)
+pub type IconUrl = String<192>;
+
+/// インスタンスの種類 (`location` の `~…` から)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    /// ゲームの外 (Web / スマホ)、または不明
+    #[default]
+    None,
+    /// 居場所を隠している (`private`)
+    Private,
+    /// ワールドの間を移動中 (`traveling`)
+    Traveling,
+    Public,
+    /// フレンド+ (`~hidden(`)
+    FriendsPlus,
+    /// フレンド (`~friends(`)
+    Friends,
+    /// インバイト+ (`~private(` + `~canRequestInvite`)
+    InvitePlus,
+    /// インバイト (`~private(`)
+    Invite,
+    /// グループ (`~group(`)
+    Group,
+}
+
+impl Place {
+    /// 画面に出す短い名前 (ワールド名が分からないとき)
+    pub fn label(self) -> &'static str {
+        match self {
+            Place::None => "",
+            Place::Private => "プライベート",
+            Place::Traveling => "移動中",
+            Place::Public => "パブリック",
+            Place::FriendsPlus => "フレンド+",
+            Place::Friends => "フレンド",
+            Place::InvitePlus => "インバイト+",
+            Place::Invite => "インバイト",
+            Place::Group => "グループ",
+        }
+    }
+}
+
+/// `location` (`wrld_…:12345~hidden(usr_…)~region(jp)` / `private` / `offline` / `traveling`) を読む。
+/// (ゲームの中か, ワールド ID, 種類)。ワールド ID は分かるときだけ
+pub fn parse_location(location: &str) -> (bool, Option<&str>, Place) {
+    match location {
+        "" | "offline" => return (false, None, Place::None),
+        "private" => return (true, None, Place::Private),
+        _ => {}
+    }
+    if location.starts_with("traveling") {
+        return (true, None, Place::Traveling);
+    }
+    let (world, rest) = location.split_once(':').unwrap_or((location, ""));
+    let world = world
+        .starts_with("wrld_")
+        .then_some(world)
+        .filter(|w| w.len() <= 48 && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'));
+    let place = if rest.contains("~group(") {
+        Place::Group
+    } else if rest.contains("~private(") {
+        if rest.contains("~canRequestInvite") { Place::InvitePlus } else { Place::Invite }
+    } else if rest.contains("~hidden(") {
+        Place::FriendsPlus
+    } else if rest.contains("~friends(") {
+        Place::Friends
+    } else if world.is_some() {
+        Place::Public
+    } else {
+        Place::Private
+    };
+    (true, world, place)
+}
+
+/// アイコンに使う画像を選ぶ (VRCX の `userImage` と同じ順: VRC+ のアイコン → プロフィール画像 → アバター)
+pub fn pick_icon<'a>(user_icon: &'a str, profile_thumb: &'a str, avatar_thumb: &'a str) -> Option<&'a str> {
+    [user_icon, profile_thumb, avatar_thumb].into_iter().find(|u| u.starts_with("https://"))
+}
+
+/// アイコンの取り方
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconRequest {
+    /// キャッシュの鍵 (`file_<uuid>:<版>`、それ以外の URL は URL の hash)
+    pub key: String<64>,
+    /// `api.vrchat.cloud` の `/image/…/128` (BASE からのパス) なら Some
+    pub api_path: Option<String<96>>,
+}
+
+/// 32 bit FNV-1a
+pub fn fnv1a(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0x811c_9dc5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
+}
+
+/// 画像の URL から、取りに行く先とキャッシュの鍵を決める。VRCX の `convertFileUrlToImageUrl` にならい、
+/// `…/file/file_<uuid>/<版>[/file]` と `…/image/file_<uuid>/<版>/<大きさ>` は `/image/file_<uuid>/<版>/128`
+/// (128 px の縮小版) にする。それ以外 (古い CDN の URL) は URL のまま取りに行く
+pub fn icon_request(url: &str) -> Option<IconRequest> {
+    if !url.starts_with("https://") {
+        return None;
+    }
+    let is_id = |p: &str| p.len() <= 48 && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    let mut it = url.split('/').skip_while(|p| !p.starts_with("file_"));
+    if url.starts_with("https://api.vrchat.cloud/")
+        && let (Some(file), Some(version)) = (it.next(), it.next())
+        && is_id(file)
+        && !version.is_empty()
+        && version.len() <= 6
+        && version.bytes().all(|b| b.is_ascii_digit())
+    {
+        let mut key = String::new();
+        let mut path = String::new();
+        let _ = core::fmt::Write::write_fmt(&mut key, format_args!("{file}:{version}"));
+        core::fmt::Write::write_fmt(&mut path, format_args!("/image/{file}/{version}/128")).ok()?;
+        return Some(IconRequest { key, api_path: Some(path) });
+    }
+    let mut key = String::new();
+    let _ = core::fmt::Write::write_fmt(&mut key, format_args!("url:{:08x}", fnv1a(url.as_bytes())));
+    Some(IconRequest { key, api_path: None })
 }
 
 /// 1 ページ分を読み、お気に入りの人だけを `out` に足す
@@ -325,29 +460,101 @@ pub struct FriendsReader {
     /// このページで見たお気に入りの数 (上限で落ちた分も含む)
     pub matched: u16,
     current: OnlineFriend,
+    user: UserFields,
 }
 
 impl FriendsReader {
     pub fn on_event(&mut self, event: &Event<'_>, favorites: &Favorites, out: &mut Vec<OnlineFriend, ONLINE_MAX>) {
         match *event {
-            Event::Start { kind: Kind::Object, depth: 2, .. } => self.current = OnlineFriend::default(),
+            Event::Start { kind: Kind::Object, depth: 2, .. } => {
+                self.current = OnlineFriend::default();
+                self.user = UserFields::default();
+            }
             Event::Str { depth: 2, key, value, .. } => match key {
                 "id" => copy_str(&mut self.current.id, value),
-                "displayName" => copy_str(&mut self.current.name, value),
-                "status" => self.current.status = UserStatus::parse(value),
-                "location" => self.current.in_game = !value.is_empty() && value != "offline",
-                _ => {}
+                "location" => {
+                    let (in_game, world, place) = parse_location(value);
+                    self.current.in_game = in_game;
+                    copy_str(&mut self.current.world, world.unwrap_or(""));
+                    self.current.place = place;
+                }
+                _ => self.user.on_field(key, value),
             },
             Event::End { kind: Kind::Object, depth: 2 } => {
                 self.entries = self.entries.saturating_add(1);
                 if favorites.contains(&self.current.id) && !out.iter().any(|f| f.id == self.current.id) {
                     self.matched = self.matched.saturating_add(1);
+                    self.user.apply(&mut self.current);
                     let _ = out.push(core::mem::take(&mut self.current));
                 }
             }
             _ => {}
         }
     }
+}
+
+/// ユーザーの表示に使う項目 (REST の一覧と pipeline の `user` で共通)
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UserFields {
+    pub name: Option<Name>,
+    pub status: Option<UserStatus>,
+    pub note: Option<Note>,
+    user_icon: IconUrl,
+    profile_thumb: IconUrl,
+    avatar_thumb: IconUrl,
+    /// 画像のどれかの項目があった (pipeline の `friend-update` で項目が無いときに消さない)
+    has_images: bool,
+}
+
+impl UserFields {
+    pub fn on_field(&mut self, key: &str, value: &str) {
+        match key {
+            "displayName" => self.name = Some(Name::try_from(trim_to::<NAME_MAX>(value)).unwrap_or_default()),
+            "status" => self.status = Some(UserStatus::parse(value)),
+            "statusDescription" => {
+                let mut n = Note::new();
+                copy_str(&mut n, value);
+                self.note = Some(n);
+            }
+            "userIcon" => {
+                copy_str(&mut self.user_icon, value);
+                self.has_images = true;
+            }
+            "profilePicOverrideThumbnail" => {
+                copy_str(&mut self.profile_thumb, value);
+                self.has_images = true;
+            }
+            "currentAvatarThumbnailImageUrl" => {
+                copy_str(&mut self.avatar_thumb, value);
+                self.has_images = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// 読めた項目だけを `f` に書く
+    pub fn apply(&self, f: &mut OnlineFriend) {
+        if let Some(name) = &self.name {
+            f.name = name.clone();
+        }
+        if let Some(status) = self.status {
+            f.status = status;
+        }
+        if let Some(note) = &self.note {
+            f.note = note.clone();
+        }
+        if self.has_images {
+            copy_str(&mut f.icon, pick_icon(&self.user_icon, &self.profile_thumb, &self.avatar_thumb).unwrap_or(""));
+        }
+    }
+}
+
+fn trim_to<const N: usize>(s: &str) -> &str {
+    let mut end = s.len().min(N);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
 }
 
 /// 一覧の並べ方: ゲーム内 → join me → 緑 → ask me → busy、同じなら名前順
@@ -382,3 +589,41 @@ impl ErrorReader {
         }
     }
 }
+
+/// 最上位の 1 つの文字列だけを拾う (`GET /auth` の `token`、`GET /auth/user` の `displayName`、
+/// `GET /worlds/{id}` の `name`)
+#[derive(Debug)]
+pub struct TopString<const N: usize> {
+    key: &'static str,
+    pub value: Option<String<N>>,
+}
+
+impl<const N: usize> TopString<N> {
+    pub fn new(key: &'static str) -> Self {
+        Self { key, value: None }
+    }
+
+    pub fn on_event(&mut self, event: &Event<'_>) {
+        if let Event::Str { depth: 1, key, value, truncated: false } = *event
+            && key == self.key
+        {
+            let mut s = String::new();
+            copy_str(&mut s, value);
+            self.value = Some(s);
+        }
+    }
+}
+
+/// pipeline 用のトークン (`GET /auth` の `token`)。クッキーと同じ文字種だけを受ける
+pub fn pipeline_path(token: &str) -> Option<String<160>> {
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        return None;
+    }
+    let mut s = String::new();
+    s.push_str("/?authToken=").ok()?;
+    s.push_str(token).ok()?;
+    Some(s)
+}
+
+/// pipeline (WebSocket) のホスト
+pub const PIPELINE_HOST: &str = "pipeline.vrchat.cloud";

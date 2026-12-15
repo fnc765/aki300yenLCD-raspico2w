@@ -229,7 +229,7 @@ fn sample_code() -> DeviceCode {
 }
 
 fn friend(id: &str, name: &str, status: UserStatus, in_game: bool) -> OnlineFriend {
-    OnlineFriend { id: id.try_into().unwrap(), name: name.try_into().unwrap(), status, in_game }
+    OnlineFriend { id: id.try_into().unwrap(), name: name.try_into().unwrap(), status, in_game, ..Default::default() }
 }
 
 #[test]
