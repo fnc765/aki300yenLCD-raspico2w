@@ -110,7 +110,8 @@ pub struct ProtocolError;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Frame<'a> {
     /// テキスト / バイナリのメッセージ (断片はつないで 1 つにしてある)
-    Message { text: bool, payload: &'a [u8] },
+    /// `payload` は書き換えてよい (pipeline がその場でエスケープを戻す)
+    Message { text: bool, payload: &'a mut [u8] },
     /// 入れ物に収まらなかったメッセージ (中身は捨てた)
     TooBig { len: usize },
     Ping(&'a [u8]),
@@ -311,7 +312,7 @@ impl<const N: usize> Decoder<N> {
                     if self.msg_overflow > 0 {
                         on(Frame::TooBig { len: self.msg_len + self.msg_overflow });
                     } else {
-                        on(Frame::Message { text: self.msg_text, payload: &self.msg[..self.msg_len] });
+                        on(Frame::Message { text: self.msg_text, payload: &mut self.msg[..self.msg_len] });
                     }
                     self.msg_len = 0;
                     self.msg_overflow = 0;

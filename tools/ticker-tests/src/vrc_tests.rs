@@ -165,9 +165,9 @@ fn favorites_collect_friend_ids_and_groups() {
 #[test]
 fn friends_keep_only_favorites_and_sort() {
     let mut fav = Favorites::default();
-    fav.ids.push("usr_b".try_into().unwrap()).unwrap();
-    fav.ids.push("usr_c".try_into().unwrap()).unwrap();
-    fav.ids.push("usr_d".try_into().unwrap()).unwrap();
+    assert!(fav.insert("usr_b"));
+    assert!(fav.insert("usr_c"));
+    assert!(fav.insert("usr_d"));
     let page = r#"[
       {"id":"usr_a","displayName":"A","status":"join me","location":"wrld_1:1","tags":["x"],"bio":"long \"text\""},
       {"id":"usr_b","displayName":"Bさん","status":"busy","location":"private","tags":[]},
@@ -279,7 +279,7 @@ fn result_screen_lists_friends_and_overflow() {
     ];
     for (i, (name, status, in_game)) in names.iter().enumerate() {
         let id = format!("usr_{i:08}-0000-0000-0000-000000000000");
-        favorites.ids.push(id.as_str().try_into().unwrap()).unwrap();
+        assert!(favorites.insert(&id));
         online.push(friend(&id, name, *status, *in_game));
     }
     sort_online(&mut online);

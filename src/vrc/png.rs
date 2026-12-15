@@ -12,9 +12,10 @@ use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
 
 use crate::vrc::store::{ICON_PIXELS, ICON_SIZE};
 
-/// 読める横幅の上限 (RGBA 16 bit なら 8 B/px)
+/// 読める横幅の上限 (8 bit の RGBA まで。16 bit の画素はこの半分)
 pub const MAX_WIDTH: usize = 512;
-const MAX_STRIDE: usize = MAX_WIDTH * 8;
+/// 1 行のバイト数の上限 (8 bit RGBA の 512 px)
+const MAX_STRIDE: usize = MAX_WIDTH * 4;
 const WINDOW: usize = 32 * 1024;
 /// 透明な所に重ねる色 (`design::BG` と同じくらいの暗い紺)
 const BG: [u32; 3] = [8, 12, 24];
@@ -294,6 +295,9 @@ impl PngIcon {
             self.sample = sample;
             self.bpp = channels * sample;
             self.stride = width * self.bpp;
+            if self.stride > MAX_STRIDE {
+                return Err(PngError::Unsupported);
+            }
             self.prev[..self.stride].fill(0);
             self.side = width.min(height);
             self.ox = (width - self.side) / 2;
