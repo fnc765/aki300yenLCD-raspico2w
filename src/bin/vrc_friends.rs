@@ -395,6 +395,8 @@ fn map_error(error: reqwless::Error) -> CallError {
 struct Reply {
     status: u16,
     auth: Option<String<128>>,
+    /// `Retry-After` (秒、0 は無し)
+    retry_after: u32,
 }
 
 /// `bufs.url` に要求を送り、本文を `on_body` に流す。`Location` は `bufs.location` に写す
@@ -427,9 +429,12 @@ async fn call(
             let response = $response;
             let status = response.status.0;
             let mut auth: Option<String<128>> = None;
+            let mut retry_after = 0u32;
             for (name, value) in response.headers() {
                 let Ok(text) = core::str::from_utf8(value) else { continue };
-                if name.eq_ignore_ascii_case("set-cookie")
+                if name.eq_ignore_ascii_case("retry-after") {
+                    retry_after = text.trim().parse::<u32>().unwrap_or(0).min(3600);
+                } else if name.eq_ignore_ascii_case("set-cookie")
                     && let Some(token) = api::auth_cookie(text)
                 {
                     let mut s = String::new();
@@ -450,7 +455,10 @@ async fn call(
                 on_body(&chunk[..n]);
             }
             defmt::info!("HTTP {}", status);
-            Ok(Reply { status, auth })
+            if status == 429 {
+                defmt::warn!("HTTP 429, retry-after {}", retry_after);
+            }
+            Ok(Reply { status, auth, retry_after })
         }};
     }
 
@@ -857,15 +865,22 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
         let started = Instant::now();
         let lifetime = code.lifetime_secs();
         let mut poll = code.poll_secs();
-        let mut note: &str = "承認を待ってる…";
+        // 429 のときだけ足す待ち (次の応答が来たら 0 に戻す。slow_down で伸ばした間隔はそのまま)
+        let mut hold = 0u32;
+        let mut note: String<64> = String::new();
+        let _ = note.push_str("承認を待ってる…");
+        let set = |note: &mut String<64>, text: &str| {
+            note.clear();
+            let _ = note.push_str(text);
+        };
         loop {
             let elapsed = started.elapsed().as_secs() as u32;
             if elapsed >= lifetime {
                 break; // 期限切れ: 新しいコード
             }
-            for _ in 0..poll {
+            for _ in 0..poll + hold {
                 let elapsed = (started.elapsed().as_secs() as u32).min(lifetime);
-                draw_login(&mut frame(display), &code, lifetime - elapsed, note);
+                draw_login(&mut frame(display), &code, lifetime - elapsed, &note);
                 display.present().await;
                 Timer::after_secs(1).await;
             }
@@ -873,15 +888,18 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
             let reply = match call_api(last, net, bufs, Method::POST, "/auth/device/status", Some(body.as_bytes()), None, |e| status.on_event(e)).await {
                 Ok(r) => r,
                 Err(e) => {
-                    note = e.label();
+                    set(&mut note, e.label());
                     continue;
                 }
             };
             if reply.status == 429 {
-                poll = (poll + 5).min(60);
-                note = "問い合わせを少しゆっくりにするね";
+                // 要求が多すぎる: Retry-After があればそれだけ待つ (無ければ 30 秒から倍々、最大 5 分)
+                hold = if reply.retry_after > 0 { reply.retry_after } else { (hold * 2).clamp(30, 300) };
+                note.clear();
+                let _ = write!(note, "混んでるので{}秒待つ (HTTP 429)", poll + hold);
                 continue;
             }
+            hold = 0;
             match status.status {
                 DeviceStatus::Approved => {
                     let Some(token) = reply.auth else {
@@ -893,10 +911,11 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
                     defmt::info!("logged in ({} chars)", token.len());
                     return Ok(record);
                 }
-                DeviceStatus::Pending => note = "承認を待ってる…",
+                DeviceStatus::Pending => set(&mut note, "承認を待ってる…"),
                 DeviceStatus::SlowDown => {
                     poll = (poll + 5).min(60);
-                    note = "問い合わせを少しゆっくりにするね";
+                    note.clear();
+                    let _ = write!(note, "間隔を{}秒にするね (slow_down)", poll);
                 }
                 DeviceStatus::Expired => break,
                 DeviceStatus::Unknown => {
