@@ -760,11 +760,25 @@ pub use vrc_api as api;
 pub mod vrc_screen;
 #[path = "../../../src/vrc/design.rs"]
 pub mod vrc_design;
+#[path = "../../../src/vrc/pipeline.rs"]
+pub mod vrc_pipeline;
+#[path = "../../../src/vrc/png.rs"]
+pub mod vrc_png;
+#[path = "../../../src/vrc/store.rs"]
+pub mod vrc_store;
+#[path = "../../../src/vrc/ws.rs"]
+pub mod vrc_ws;
 pub mod vrc {
     pub use super::vrc_api as api;
     pub use super::vrc_json_scan as json_scan;
     pub use super::vrc_design as design;
+    pub use super::vrc_pipeline as pipeline;
+    pub use super::vrc_png as png;
+    pub use super::vrc_store as store;
+    pub use super::vrc_ws as ws;
     pub use super::vrc_screen as screen;
 }
 #[cfg(test)]
 mod vrc_tests;
+#[cfg(test)]
+mod vrc_live_tests;

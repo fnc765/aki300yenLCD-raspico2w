@@ -14,5 +14,6 @@ heapless = "0.8"
 serde = { version = "1", default-features = false, features = ["derive"] }
 serde-json-core = { version = "0.6", default-features = false }
 qrcodegen-no-heap = "1.8"
+miniz_oxide = "0.8"
 
 [workspace]
