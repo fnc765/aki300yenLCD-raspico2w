@@ -210,10 +210,11 @@ pub fn cookie_header(token: &str) -> Option<String<128>> {
 // お気に入り (`GET /favorites?type=friend`)
 // ============================================================
 
-/// お気に入りのフレンド (ID と、入っているグループ)
+/// お気に入りのフレンド (ID と、入っているグループ)。ID は RAM を節約するため 64 bit のハッシュ
+/// ([`user_key`]) で持つ (450 人でも 3.6 KB。ぶつかる確率は無視できる)
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Favorites {
-    pub ids: Vec<UserId, FAVORITES_MAX>,
+    pub ids: Vec<u64, FAVORITES_MAX>,
     /// group_0〜group_2 ごとの人数
     pub per_group: [u16; FAVORITE_GROUPS],
     /// 上限で入らなかった数
@@ -222,8 +223,20 @@ pub struct Favorites {
 
 impl Favorites {
     pub fn contains(&self, id: &str) -> bool {
-        self.ids.iter().any(|x| x.as_str() == id)
+        let key = user_key(id);
+        self.ids.contains(&key)
     }
+
+    /// ID を足す (もう入っていれば何もしない)。上限で入らなければ false
+    pub fn insert(&mut self, id: &str) -> bool {
+        let key = user_key(id);
+        self.ids.contains(&key) || self.ids.push(key).is_ok()
+    }
+}
+
+/// フレンドの ID のハッシュ (FNV-1a 64 bit)
+pub fn user_key(id: &str) -> u64 {
+    id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 /// 1 ページ分を読む ([`Favorites`] に足していく)
@@ -259,7 +272,7 @@ impl FavoritesReader {
             Event::End { kind: Kind::Object, depth: 2 } => {
                 self.entries = self.entries.saturating_add(1);
                 if self.is_friend && self.id.starts_with("usr_") && !out.contains(&self.id) {
-                    if out.ids.push(self.id.clone()).is_err() {
+                    if !out.insert(&self.id) {
                         out.dropped = out.dropped.saturating_add(1);
                         return;
                     }

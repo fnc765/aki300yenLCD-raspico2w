@@ -154,6 +154,11 @@ path = "src/bin/wifi_status.rs"
 name = "vrc_probe"
 path = "src/bin/vrc_probe.rs"
 
+# VRChat のお気に入りフレンドの常時表示 (ログインを保存、pipeline でリアルタイム更新、アイコン付き)
+[[bin]]
+name = "vrc_friends"
+path = "src/bin/vrc_friends.rs"
+
 [[bin]]
 name = "ota_selftest"
 path = "src/bin/ota_selftest.rs"
