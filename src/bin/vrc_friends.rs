@@ -24,6 +24,7 @@ use core::cell::RefCell;
 use core::fmt::Write as _;
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use cyw43::PowerManagementMode;
 use embassy_executor::Spawner;
@@ -395,8 +396,6 @@ fn map_error(error: reqwless::Error) -> CallError {
 struct Reply {
     status: u16,
     auth: Option<String<128>>,
-    /// `Retry-After` (秒、0 は無し)
-    retry_after: u32,
 }
 
 /// `bufs.url` に要求を送り、本文を `on_body` に流す。`Location` は `bufs.location` に写す
@@ -456,9 +455,11 @@ async fn call(
             }
             defmt::info!("HTTP {}", status);
             if status == 429 {
-                defmt::warn!("HTTP 429, retry-after {}", retry_after);
+                on_rate_limited(retry_after);
+            } else {
+                on_not_rate_limited();
             }
-            Ok(Reply { status, auth, retry_after })
+            Ok(Reply { status, auth })
         }};
     }
 
@@ -480,10 +481,62 @@ async fn call(
     }
 }
 
-/// 前の要求から [`CALL_GAP`] + ゆらぎ (0〜1 s) をあける
+// ------------------------------------------------------------
+// 429 (要求が多すぎる) のときは、全部の要求を止めて待つ
+// ------------------------------------------------------------
+
+/// この時刻 (起動からの秒) までは VRChat に何も送らない
+static BLOCKED_UNTIL_S: AtomicU32 = AtomicU32::new(0);
+/// 続けて 429 を受けた回数 (待ち時間を倍々に伸ばす)
+static RATE_LIMIT_STREAK: AtomicU32 = AtomicU32::new(0);
+
+/// 429 を受けた: Retry-After があればそれ、無ければ 1, 2, 4, 8, 15 分 (最大) 止める。
+/// 失敗のたびにすぐやり直すと、VRChat の制限がいつまでも解けない
+fn on_rate_limited(retry_after: u32) {
+    let streak = RATE_LIMIT_STREAK.fetch_add(1, Ordering::Relaxed).min(4);
+    let backoff = (60u64 << streak).min(15 * 60);
+    let secs = u64::from(retry_after).max(backoff);
+    let until = (Instant::now().as_secs() + secs + 1) as u32;
+    BLOCKED_UNTIL_S.fetch_max(until, Ordering::Relaxed);
+    defmt::warn!("HTTP 429: pausing all requests for {} s", secs);
+}
+
+fn on_not_rate_limited() {
+    RATE_LIMIT_STREAK.store(0, Ordering::Relaxed);
+}
+
+/// 止めている残り秒数 (0 は止めていない)
+fn blocked_secs() -> u32 {
+    let until = BLOCKED_UNTIL_S.load(Ordering::Relaxed);
+    let now = Instant::now().as_secs() as u32;
+    until.saturating_sub(now)
+}
+
+/// 前の要求から [`CALL_GAP`] + ゆらぎ (0〜1 s) をあける。429 で止めている間はその終わりまで待つ
 async fn pace(last: &mut Instant) {
     let jitter = Duration::from_millis(u64::from(RoscRng.next_u32() % 1000));
-    Timer::at(*last + CALL_GAP + jitter).await;
+    let blocked = Instant::from_secs(u64::from(BLOCKED_UNTIL_S.load(Ordering::Relaxed)));
+    Timer::at((*last + CALL_GAP + jitter).max(blocked)).await;
+}
+
+/// 429 で止めている間、画面に残り時間を出して待つ (QR ログインの前など、画面を持っているところで使う)
+async fn wait_unblocked(display: &mut Display) {
+    loop {
+        let secs = blocked_secs();
+        if secs == 0 {
+            return;
+        }
+        let mut line: String<64> = String::new();
+        let _ = write!(line, "あと {}:{:02} 待ってから続けるね", secs / 60, secs % 60);
+        draw_message(
+            &mut frame(display),
+            "VRChat から「要求が多すぎる」(429)",
+            &[&line, "すぐやり直すと制限が解けないので待つよ"],
+            YELLOW,
+        );
+        display.present().await;
+        Timer::after_secs(1).await;
+    }
 }
 
 /// API (`BASE + path`) を呼び、JSON をイベントにして `on` に渡す。
@@ -588,7 +641,18 @@ async fn main(spawner: Spawner) {
     }
     display.start(Irqs);
     if crash.is_some() {
-        Timer::after_secs(5).await;
+        // 止まって再起動を繰り返すと VRChat への要求が積み重なって制限 (429) にかかる。
+        // 続けて止まった回数に応じて 10 秒〜10 分待ってから始める (SCRATCH1 に回数)
+        let streak = boot_trace::read_streak().min(8);
+        boot_trace::write_streak(streak + 1);
+        let wait = (10u32 << streak).min(600);
+        let mut line: String<64> = String::new();
+        let _ = write!(line, "{} 回続けて止まった。{} 秒待ってから始める", streak + 1, wait);
+        draw_message(&mut frame(&mut display), "前回止まって再起動した", &[crash.as_deref().unwrap_or(""), &line], YELLOW);
+        display.present().await;
+        Timer::after_secs(wait.into()).await;
+    } else {
+        boot_trace::write_streak(0);
     }
 
     // GP7 のボタン (S12 以降の基板。古い基板では GP7 は LCD の線)
@@ -707,6 +771,7 @@ async fn main(spawner: Spawner) {
         };
 
         // --- ログインが生きているか (`GET /auth/user`)、pipeline のトークン (`GET /auth`) ---
+        wait_unblocked(&mut display).await;
         draw_message(&mut frame(&mut display), TITLE, &["ログインを確かめてる…"], CYAN);
         display.present().await;
         let mut me = TopString::<64>::new("displayName");
@@ -846,6 +911,7 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
         s
     }
     loop {
+        wait_unblocked(display).await;
         let mut code = DeviceCode::default();
         let mut err = ErrorReader::default();
         let reply = call_api(last, net, bufs, Method::POST, "/auth/device/code", Some(b""), None, |e| {
@@ -894,9 +960,10 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
             };
             if reply.status == 429 {
                 // 要求が多すぎる: Retry-After があればそれだけ待つ (無ければ 30 秒から倍々、最大 5 分)
-                hold = if reply.retry_after > 0 { reply.retry_after } else { (hold * 2).clamp(30, 300) };
+                // 全部の要求を止めている (on_rate_limited)。その間も QR は出したまま、残り時間を出す
+                hold = blocked_secs();
                 note.clear();
-                let _ = write!(note, "混んでるので{}秒待つ (HTTP 429)", poll + hold);
+                let _ = write!(note, "VRChat の制限 (429) で {} 秒待つ", poll + hold);
                 continue;
             }
             hold = 0;
