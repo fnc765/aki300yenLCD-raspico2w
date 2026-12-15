@@ -381,6 +381,8 @@ pub struct DisplayPins {
     pub pin4: Peri<'static, PIN_4>,
     pub pin5: Peri<'static, PIN_5>,
     pub pin6: Peri<'static, PIN_6>,
+    /// S12 以降の基板 (`board-s12`) では GP7 はボタン。LCD の B0 は配線しない
+    #[cfg(not(feature = "board-s12"))]
     pub pin7: Peri<'static, PIN_7>,
     pub pin8: Peri<'static, PIN_8>,
     pub pin9: Peri<'static, PIN_9>,
@@ -393,6 +395,8 @@ pub struct DisplayPins {
     pub pin16: Peri<'static, PIN_16>,
     pub pin17: Peri<'static, PIN_17>,
     pub pin18: Peri<'static, PIN_18>,
+    /// S12 以降の基板 (`board-s12`) では GP19 は SD の DAT0。LCD の R0 は配線しない
+    #[cfg(not(feature = "board-s12"))]
     pub pin19: Peri<'static, PIN_19>,
     pub pin20: Peri<'static, PIN_20>,
     pub pin21: Peri<'static, PIN_21>,
@@ -620,6 +624,7 @@ fn start_scanout(
     let pin4 = common.make_pio_pin(pins.pin4);
     let pin5 = common.make_pio_pin(pins.pin5);
     let pin6 = common.make_pio_pin(pins.pin6);
+    #[cfg(not(feature = "board-s12"))]
     let pin7 = common.make_pio_pin(pins.pin7);
     let pin8 = common.make_pio_pin(pins.pin8);
     let pin9 = common.make_pio_pin(pins.pin9);
@@ -632,11 +637,13 @@ fn start_scanout(
     let pin16 = common.make_pio_pin(pins.pin16);
     let pin17 = common.make_pio_pin(pins.pin17);
     let pin18 = common.make_pio_pin(pins.pin18);
+    #[cfg(not(feature = "board-s12"))]
     let pin19 = common.make_pio_pin(pins.pin19);
     let nclk_pin = common.make_pio_pin(pins.pin20);
     let hsync_pin = common.make_pio_pin(pins.pin21);
     let vsync_pin = common.make_pio_pin(pins.pin22);
 
+    #[cfg(not(feature = "board-s12"))]
     sm0.set_pin_dirs(
         Direction::Out,
         &[
@@ -644,15 +651,31 @@ fn start_scanout(
             &pin14, &pin15, &pin16, &pin17, &pin18, &pin19, &nclk_pin,
         ],
     );
+    // S12 以降の基板: GP7 (ボタン) と GP19 (SD の DAT0) は PIO に渡さず、出力にもしない。
+    // 走査ワードの形 (18 bit、bit 5 = B0、bit 17 = R0) は変えず、その 2 bit は FUNCSEL が PIO で
+    // ないピンへの OUT になるので、どこにも出ない (LCD は B1〜B5 / R1〜R5 の RGB565 で受ける)。
+    #[cfg(feature = "board-s12")]
+    sm0.set_pin_dirs(
+        Direction::Out,
+        &[
+            &pin2, &pin3, &pin4, &pin5, &pin6, &pin8, &pin9, &pin10, &pin11, &pin12, &pin13, &pin14,
+            &pin15, &pin16, &pin17, &pin18, &nclk_pin,
+        ],
+    );
     sm1.set_pin_dirs(Direction::Out, &[&hsync_pin, &vsync_pin]);
 
     let loaded_pixel = common.load_program(&prg_pixel.program);
     let mut cfg0 = Config::default();
     cfg0.use_program(&loaded_pixel, &[&nclk_pin]);
+    #[cfg(not(feature = "board-s12"))]
     cfg0.set_out_pins(&[
         &pin2, &pin3, &pin4, &pin5, &pin6, &pin7, &pin8, &pin9, &pin10, &pin11, &pin12, &pin13,
         &pin14, &pin15, &pin16, &pin17, &pin18, &pin19,
     ]);
+    // `set_out_pins` は連続したピンしか受けないので、GP2〜GP6 (base = GP2) を渡し、
+    // `set_config` の後で OUT の本数を 18 (GP2〜GP19) に直す (下の pinctrl)
+    #[cfg(feature = "board-s12")]
+    cfg0.set_out_pins(&[&pin2, &pin3, &pin4, &pin5, &pin6]);
     cfg0.shift_out = ShiftConfig {
         auto_fill: true,
         threshold: 18,
@@ -671,6 +694,12 @@ fn start_scanout(
 
     sm0.set_config(&cfg0);
     sm1.set_config(&cfg1);
+    // board-s12: OUT は GP2 から 18 本 (`out pins, 18` と同じ)。GP7 / GP19 は PIO のピンではないので影響しない
+    #[cfg(feature = "board-s12")]
+    pac::PIO0.sm(0).pinctrl().modify(|w| {
+        w.set_out_base(2);
+        w.set_out_count(18);
+    });
 
     common.apply_sm_batch(|batch| {
         batch.set_enable(sm0, true);

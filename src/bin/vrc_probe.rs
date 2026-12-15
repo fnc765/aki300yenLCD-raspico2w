@@ -246,7 +246,12 @@ async fn main(spawner: Spawner) {
     // Safety: HEAP_MEM は他から参照されない。init は 1 回だけ。
     unsafe { pico2w_300yen_lcd::heap::init(&mut *addr_of_mut!(HEAP_MEM)) };
 
-    let credentials = match init_sd(p.PIN_0, p.PIN_26, p.PIN_27, p.PIN_28) {
+    // SD の DAT0: S11 までの基板は GP0、S12 以降 (`--features board-s12`) は GP19
+    #[cfg(not(feature = "board-s12"))]
+    let sd_miso = p.PIN_0;
+    #[cfg(feature = "board-s12")]
+    let sd_miso = p.PIN_19;
+    let credentials = match init_sd(sd_miso, p.PIN_26, p.PIN_27, p.PIN_28) {
         Ok(volume_mgr) => read_credentials(&volume_mgr),
         Err(message) => Err(message),
     };
@@ -258,6 +263,7 @@ async fn main(spawner: Spawner) {
         pin4: p.PIN_4,
         pin5: p.PIN_5,
         pin6: p.PIN_6,
+        #[cfg(not(feature = "board-s12"))]
         pin7: p.PIN_7,
         pin8: p.PIN_8,
         pin9: p.PIN_9,
@@ -270,6 +276,7 @@ async fn main(spawner: Spawner) {
         pin16: p.PIN_16,
         pin17: p.PIN_17,
         pin18: p.PIN_18,
+        #[cfg(not(feature = "board-s12"))]
         pin19: p.PIN_19,
         pin20: p.PIN_20,
         pin21: p.PIN_21,

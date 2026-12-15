@@ -17,7 +17,14 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_rp::Peri;
 use embassy_rp::gpio::{Input, Level, Output, Pull};
-use embassy_rp::peripherals::{PIN_0, PIN_26, PIN_27, PIN_28};
+use embassy_rp::peripherals::{PIN_26, PIN_27, PIN_28};
+
+/// SD の DAT0 (MISO)。S11 までの基板は GP0、S12 以降は GP19 (`board-s12`、GP0/GP1 は I2C0 になった)
+#[cfg(not(feature = "board-s12"))]
+pub type SdMisoPin = embassy_rp::peripherals::PIN_0;
+/// SD の DAT0 (MISO)。S11 までの基板は GP0、S12 以降は GP19 (`board-s12`、GP0/GP1 は I2C0 になった)
+#[cfg(feature = "board-s12")]
+pub type SdMisoPin = embassy_rp::peripherals::PIN_19;
 use embassy_time::Delay;
 use embedded_hal::delay::DelayNs;
 use embedded_hal::spi::{ErrorType, Operation, SpiDevice};
@@ -27,7 +34,7 @@ use embedded_sdmmc::{
 };
 
 // SD の SPI 配線は KiCad 基板の SD_DAT0/SD_CS/SD_CMD/SD_CLK と Pico 2W の
-// パッド 1/31/32/34 を参照。ハードウェア SPI のピン組み合わせではない。
+// パッド 1/31/32/34 を参照 (S12 以降の基板は SD_DAT0 がパッド 25 = GP19、`SdMisoPin`)。ハードウェア SPI のピン組み合わせではない。
 pub struct BitBangSd {
     miso: Input<'static>,
     cs: Output<'static>,
@@ -38,7 +45,7 @@ pub struct BitBangSd {
 
 impl BitBangSd {
     pub fn new(
-        miso: Peri<'static, PIN_0>,
+        miso: Peri<'static, SdMisoPin>,
         cs: Peri<'static, PIN_26>,
         mosi: Peri<'static, PIN_27>,
         clk: Peri<'static, PIN_28>,
@@ -306,7 +313,7 @@ pub fn with_deadline<R>(ms: u64, f: impl FnOnce() -> R) -> R {
 }
 
 pub fn init_sd(
-    miso: Peri<'static, PIN_0>,
+    miso: Peri<'static, SdMisoPin>,
     cs: Peri<'static, PIN_26>,
     mosi: Peri<'static, PIN_27>,
     clk: Peri<'static, PIN_28>,
