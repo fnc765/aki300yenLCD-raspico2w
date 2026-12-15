@@ -100,6 +100,7 @@ docs/               設計・手順・実機で得た知見 (下記リンク)
 | `wifi_ota` | OTA の最小構成 (v0.2.x の OTA イメージ)。`wifi_status` の表示 + GitHub Release からの自己更新。OTA / TBYB の本体は `src/ota/app.rs` で `ticker` と共用 |
 | `wifi_status` | SD の `WIFI.TXT` で Wi-Fi に接続し、周辺 AP の RSSI を LCD に表示 ([wifi-status.md](docs/wifi-status.md)) |
 | `vrc_probe` | VRChat のフレンド表示の試作。LCD の QR からスマホで VRChat にログインを承認し、お気に入りフレンドのオンライン一覧を 1 回だけ出してログアウト ([vrc-probe.md](docs/vrc-probe.md))。USB で書く試験用 (OTA 無し) |
+| `vrc_friends` | VRChat のお気に入りフレンドの常時表示。ログインを保存し、pipeline でリアルタイムに更新、アイコン付きのタイルで出す ([vrc-friends.md](docs/vrc-friends.md))。USB で書く (OTA 無し) |
 | `ota_selftest` | Wi-Fi 無しで A/B・TBYB を確認する診断 bin。起動区画・版数・TBYB 状態を表示して `explicit_buy` ([ota-setup.md](docs/ota-setup.md)) |
 | `ota_selftest_min` | 実機二分探索用の最小表示 bin |
 | `sd_bmp_viewer` | SD の `IMAGE.BMP` / `IMAGE2.BMP` を 10 秒ずつ表示 ([sd-bmp-viewer.md](docs/sd-bmp-viewer.md)) |

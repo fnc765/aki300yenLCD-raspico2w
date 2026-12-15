@@ -13,7 +13,7 @@ GitHub Release の `manifest.json` から Wi-Fi OTA で自己更新する。
 
 ## 概要
 
-- bin (`src/bin/`): `ticker` (Release の OTA イメージ、`--features tbyb`)、`wifi_ota` (OTA の最小構成)、`wifi_status`、`vrc_probe` (VRChat 試作、`src/vrc/`)、
+- bin (`src/bin/`): `ticker` (Release の OTA イメージ、`--features tbyb`)、`wifi_ota` (OTA の最小構成)、`wifi_status`、`vrc_probe` (VRChat 試作、`src/vrc/`)、`vrc_friends` (VRChat 常時表示)、
   `ota_selftest` / `ota_selftest_min`、`sd_bmp_viewer`、`layer*` (LCD 駆動の検証用)。一覧は [README.md](README.md)。
 - 共用ライブラリ: `src/ota/` (OTA + TBYB)、`src/web/` (設定ページの HTTP サーバ、0.5.0〜、[docs/settings-server.md](docs/settings-server.md))、`src/boot_policy.rs` (起動の方針、buy 条件)、`src/supervisor.rs` (ウォッチドッグ、
   スタック)、`src/lcd/` (PIO + DMA 走査)、`src/ui/` (描画、`tools/ui-sim` と共用)。
