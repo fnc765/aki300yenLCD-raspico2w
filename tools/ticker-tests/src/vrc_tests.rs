@@ -753,3 +753,33 @@ fn clean_previews() {
     layouts::draw_banner(&mut Frame(&mut data), &c[3], NoticeKind::Online);
     save_ppm("clean_notice_banner", &data);
 }
+
+/// 情報量を増やした案の見本は 14 人いる体にする (ページの数が分かるように)
+#[test]
+fn dense_previews() {
+    let mut s = next_samples();
+    let extra = next_samples();
+    for (mut n, px) in extra.into_iter().take(5) {
+        n.name = match n.name {
+            "Mikan" => "Hinata",
+            "Sora_7" => "Kotone",
+            "Rin" => "Natsume",
+            "Kurogane" => "Pikopiko",
+            _ => "Haru_bot",
+        };
+        n.fresh = false;
+        n.instance += 10;
+        n.place = ["Japan Street", "Udon Party", "Japan Street", "Night Pool", "Japan Street"][s.len() % 5];
+        n.users = Some((7, 40));
+        s.push((n, px));
+    }
+    let c = next_cards(&s);
+    let h = Head { online: 14, ..next_head() };
+    for (l, name) in [(CleanLayout::Dense2Col, "4_dense2"), (CleanLayout::DenseTable, "5_table5"), (CleanLayout::Grid6, "6_grid6")] {
+        for page in 0..2 {
+            let mut data = new_frame();
+            clean::draw(&mut Frame(&mut data), l, &h, &c, page);
+            save_ppm(&format!("clean_{name}_{page}"), &data);
+        }
+    }
+}

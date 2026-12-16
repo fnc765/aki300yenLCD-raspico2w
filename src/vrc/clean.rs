@@ -14,7 +14,9 @@ use heapless::String;
 use crate::vrc::design::{
     BG, Card, DIMTEXT, LIVE, Link, PANEL, RULE, SUB, TEXT, WAIT, avatar, dot, fit, status_color, text_width,
 };
-use crate::vrc::layouts::{GroupKind, Head, NEW, WITH_ME, groups, pill, since_long, users_label};
+use crate::vrc::layouts::{
+    GroupKind, Head, NEW, WITH_ME, groups, pill, since_long, since_short, small_text, small_width, users_label,
+};
 use crate::vrc::screen::{Frame, HEIGHT, WIDTH, rgb};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,10 +24,23 @@ pub enum CleanLayout {
     Grid,
     Table,
     Worlds,
+    /// 2 列 × 5 行で 10 人。名前・ワールド・人数と時間 (小さな数字を 2 段)
+    Dense2Col,
+    /// 1 人 1 行で 5 人。名前・ワールド・人数・時間・一言
+    DenseTable,
+    /// 3 × 2 で 6 人。名前と時間 / ワールドと人数
+    Grid6,
 }
 
 impl CleanLayout {
-    pub const ALL: [CleanLayout; 3] = [CleanLayout::Grid, CleanLayout::Table, CleanLayout::Worlds];
+    pub const ALL: [CleanLayout; 6] = [
+        CleanLayout::Grid,
+        CleanLayout::Table,
+        CleanLayout::Worlds,
+        CleanLayout::Dense2Col,
+        CleanLayout::DenseTable,
+        CleanLayout::Grid6,
+    ];
 }
 
 const STRIPE: u16 = rgb(3, 5, 9);
@@ -254,6 +269,142 @@ fn draw_worlds(f: &mut Frame<'_>, cards: &[Card<'_>], me: u32, page: usize) {
 }
 
 // ============================================================
+// 詰めた案に共通の小さな数字
+// ============================================================
+
+/// 「12/32」(定員が分からなければ「12」)
+fn users_num(u: (u16, u16)) -> String<12> {
+    let mut s = String::new();
+    if u.1 > 0 {
+        let _ = write!(s, "{}/{}", u.0, u.1);
+    } else {
+        let _ = write!(s, "{}", u.0);
+    }
+    s
+}
+
+fn small_right(f: &mut Frame<'_>, s: &str, right: i32, y: i32, c: u16) -> i32 {
+    let x = right - small_width(s);
+    small_text(f, s, x, y, c);
+    x
+}
+
+/// 名前 (ログインしたばかりなら黄色)
+fn name_text(f: &mut Frame<'_>, c: &Card<'_>, x: i32, y: i32, right: i32) {
+    let n: String<64> = fit(c.name, right - x);
+    f.text(&n, x, y, right, if c.fresh { NEW } else { TEXT });
+}
+
+fn world_text(f: &mut Frame<'_>, c: &Card<'_>, x: i32, y: i32, right: i32) {
+    let p: String<96> = fit(place_of(c), right - x);
+    f.text(&p, x, y, right, if c.with_me { WITH_ME } else { SUB });
+}
+
+// ============================================================
+// 4: 2 列 × 5 行 (10 人)
+// ============================================================
+
+pub const DENSE2_PER_PAGE: usize = 10;
+
+fn draw_dense2(f: &mut Frame<'_>, cards: &[Card<'_>], page: usize) {
+    const ROW: i32 = 15;
+    const ROWS: usize = 5;
+    const CW: i32 = WIDTH / 2;
+    for r in (1..ROWS).step_by(2) {
+        f.fill(0, HEAD_H + 2 + r as i32 * ROW, WIDTH, ROW, STRIPE);
+    }
+    f.fill(CW, HEAD_H + 2, 1, ROW * ROWS as i32, RULE);
+    for (i, c) in cards.iter().skip(page * DENSE2_PER_PAGE).take(DENSE2_PER_PAGE).enumerate() {
+        let x = (i / ROWS) as i32 * CW + if i >= ROWS { 2 } else { 0 };
+        let y = HEAD_H + 2 + (i % ROWS) as i32 * ROW;
+        if c.with_me {
+            with_me_bar(f, x, y + 1, ROW - 2);
+        }
+        avatar(f, x + 4, y + 1, 13, c, status_color(c.status), 2, !c.in_game);
+        // 数字は右から 時間、人数 の順に固定の列で
+        if let Some(m) = c.since_min {
+            small_right(f, &since_short(m), x + CW - 5, y + 4, DIMTEXT);
+        }
+        if let Some(u) = c.users {
+            small_right(f, &users_num(u), x + CW - 32, y + 4, SUB);
+        }
+        name_text(f, c, x + 21, y + 1, x + 81);
+        world_text(f, c, x + 85, y + 1, x + CW - 64);
+    }
+}
+
+// ============================================================
+// 5: 1 人 1 行で 5 人 (一言つき)
+// ============================================================
+
+pub const DENSE_TABLE_PER_PAGE: usize = 5;
+
+fn draw_dense_table(f: &mut Frame<'_>, cards: &[Card<'_>], page: usize) {
+    const ROW: i32 = 15;
+    const NAME_X: i32 = 21;
+    const WORLD_X: i32 = 118;
+    const USERS_R: i32 = 262;
+    const TIME_R: i32 = 290;
+    const NOTE_X: i32 = 298;
+    for (i, c) in cards.iter().skip(page * DENSE_TABLE_PER_PAGE).take(DENSE_TABLE_PER_PAGE).enumerate() {
+        let y = HEAD_H + 2 + i as i32 * ROW;
+        if i % 2 == 1 {
+            f.fill(0, y, WIDTH, ROW, STRIPE);
+        }
+        if c.with_me {
+            with_me_bar(f, 0, y + 1, ROW - 2);
+        }
+        avatar(f, 4, y + 1, 13, c, status_color(c.status), 2, !c.in_game);
+        name_text(f, c, NAME_X, y + 1, WORLD_X - 5);
+        world_text(f, c, WORLD_X, y + 1, USERS_R - 34);
+        if let Some(u) = c.users {
+            small_right(f, &users_num(u), USERS_R, y + 4, SUB);
+        }
+        if let Some(m) = c.since_min {
+            small_right(f, &since_short(m), TIME_R, y + 4, DIMTEXT);
+        }
+        let note: String<96> = fit(c.note, WIDTH - 4 - NOTE_X);
+        f.text(&note, NOTE_X, y + 1, WIDTH - 3, DIMTEXT);
+    }
+    f.fill(NOTE_X - 4, HEAD_H + 3, 1, ROW * 5 - 2, RULE);
+}
+
+// ============================================================
+// 6: 3 × 2 で 6 人
+// ============================================================
+
+pub const GRID6_PER_PAGE: usize = 6;
+
+fn draw_grid6(f: &mut Frame<'_>, cards: &[Card<'_>], page: usize) {
+    const CW: i32 = 133;
+    const CH: i32 = 39;
+    const D: i32 = 25;
+    f.fill(CW, HEAD_H + 4, 1, HEIGHT - HEAD_H - 8, RULE);
+    f.fill(CW * 2 + 1, HEAD_H + 4, 1, HEIGHT - HEAD_H - 8, RULE);
+    f.fill(4, HEAD_H + 1 + CH, WIDTH - 8, 1, RULE);
+    for (i, c) in cards.iter().skip(page * GRID6_PER_PAGE).take(GRID6_PER_PAGE).enumerate() {
+        let x = (i as i32 % 3) * (CW + 1);
+        let y = HEAD_H + 1 + (i as i32 / 3) * (CH + 1);
+        if c.with_me {
+            with_me_bar(f, x + 1, y + 4, CH - 8);
+        }
+        avatar(f, x + 5, y + 7, D, c, status_color(c.status), 2, !c.in_game);
+        let tx = x + 5 + D + 4;
+        let right = x + CW - 4;
+        let mut nr = right;
+        if let Some(m) = c.since_min {
+            nr = small_right(f, &since_short(m), right, y + 6, DIMTEXT) - 4;
+        }
+        name_text(f, c, tx, y + 3, nr);
+        let mut wr = right;
+        if let Some(u) = c.users {
+            wr = small_right(f, &users_num(u), right, y + 24, SUB) - 4;
+        }
+        world_text(f, c, tx, y + 21, wr);
+    }
+}
+
+// ============================================================
 // 全体
 // ============================================================
 
@@ -262,6 +413,9 @@ pub fn pages(layout: CleanLayout, cards: &[Card<'_>], me: u32) -> usize {
         CleanLayout::Grid => cards.len().div_ceil(GRID_PER_PAGE).max(1),
         CleanLayout::Table => cards.len().div_ceil(TABLE_PER_PAGE).max(1),
         CleanLayout::Worlds => world_pages(cards, me),
+        CleanLayout::Dense2Col => cards.len().div_ceil(DENSE2_PER_PAGE).max(1),
+        CleanLayout::DenseTable => cards.len().div_ceil(DENSE_TABLE_PER_PAGE).max(1),
+        CleanLayout::Grid6 => cards.len().div_ceil(GRID6_PER_PAGE).max(1),
     }
 }
 
@@ -279,5 +433,8 @@ pub fn draw(f: &mut Frame<'_>, layout: CleanLayout, h: &Head<'_>, cards: &[Card<
         CleanLayout::Grid => draw_grid(f, cards, page),
         CleanLayout::Table => draw_table(f, cards, page),
         CleanLayout::Worlds => draw_worlds(f, cards, h.me.instance, page),
+        CleanLayout::Dense2Col => draw_dense2(f, cards, page),
+        CleanLayout::DenseTable => draw_dense_table(f, cards, page),
+        CleanLayout::Grid6 => draw_grid6(f, cards, page),
     }
 }
