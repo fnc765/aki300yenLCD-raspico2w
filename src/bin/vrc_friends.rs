@@ -90,7 +90,7 @@ use pico2w_300yen_lcd::vrc::clean::{self, CleanLayout};
 use pico2w_300yen_lcd::vrc::design::{Card, IconRef, Link};
 use pico2w_300yen_lcd::vrc::layouts::{Clock, Head, MePlace, NoticeKind};
 use pico2w_300yen_lcd::vrc::flash_store::{self, DataArea, IconCache};
-use pico2w_300yen_lcd::vrc::json_scan::{Event, Scanner};
+use pico2w_300yen_lcd::vrc::json_scan::{Event, Kind, Scanner};
 use pico2w_300yen_lcd::vrc::pipeline::{self, EventKind, FriendEvent};
 use pico2w_300yen_lcd::vrc::png::PngIcon;
 use pico2w_300yen_lcd::vrc::screen::{CYAN, Frame, RED, YELLOW, draw_login, draw_message};
@@ -1985,15 +1985,26 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
             path.clear();
             let _ = write!(path, "/auth/user/friends?offline=false&n={}&offset={}", FRIENDS_PAGE, page * FRIENDS_PAGE);
             let mut reader = FriendsReader::default();
-            // インスタンスの表にはお気に入りの人の居場所だけを入れる (`id` は `location` より前に来る)
+            // インスタンスの表にはお気に入りの人の居場所だけを入れる。表が埋まっていれば使われていない行を
+            // 消してから入れるので、その人の一覧の行を書き換えた後 (オブジェクトの終わり) に入れる
             let mut id = UserId::new();
+            let mut location = Location::new();
             let reply = call_api(last, net, bufs, Method::GET, &path, None, Some(cookie), |e| {
                 let mut s = shared.borrow_mut();
                 reader.on_event(e, &fresh, &mut s.friends);
                 match *e {
-                    Event::Start { depth: 2, .. } => id.clear(),
+                    Event::Start { depth: 2, .. } => {
+                        id.clear();
+                        location.clear();
+                    }
                     Event::Str { depth: 2, key: "id", value, .. } => copy_trim(&mut id, value),
-                    Event::Str { depth: 2, key: "location", value, truncated: false } if fresh.contains(&id) => s.note_instance(value),
+                    Event::Str { depth: 2, key: "location", value, truncated: false } => {
+                        location.clear();
+                        let _ = location.push_str(value);
+                    }
+                    Event::End { kind: Kind::Object, depth: 2 } if !location.is_empty() && fresh.contains(&id) => {
+                        s.note_instance(&location)
+                    }
                     _ => {}
                 }
             })
