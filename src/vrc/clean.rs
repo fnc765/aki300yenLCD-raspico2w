@@ -60,24 +60,31 @@ fn head(f: &mut Frame<'_>, h: &Head<'_>, cards: &[Card<'_>], page: usize, pages:
     f.fill(0, 0, WIDTH, HEAD_H, PANEL);
     f.fill(0, HEAD_H, WIDTH, 1, RULE);
 
-    // 右端: 接続の点、ゲームと Web の人数、ページ
+    // 右端から: 接続の点、最後に受け取った時刻、ゲームの中のフレンドの数、ページの点
     let link = match h.link {
         Link::Live => LIVE,
         Link::Syncing => WAIT,
         Link::Offline => status_color(crate::vrc::api::UserStatus::Busy),
     };
     dot(f, WIDTH - 7, 8, 3, link);
-    let in_game = cards.iter().filter(|c| c.in_game).count();
     let mut s: String<32> = String::new();
-    let _ = write!(s, "Web {}", cards.len() - in_game);
-    let mut right = right_text(f, &s, WIDTH - 14, 1, SUB) - 8;
+    let mut right = WIDTH - 14;
+    if let Some(c) = h.synced {
+        let _ = write!(s, "{}:{:02}", c.hour, c.minute);
+        right = small_right(f, &s, right, 4, DIMTEXT) - 3;
+        right -= icon(f, &SYNC_ICON, right - 9, 3, DIMTEXT) + 8;
+    }
+    let in_game = cards.iter().filter(|c| c.in_game).count();
     s.clear();
-    let _ = write!(s, "ゲーム {in_game}");
-    right = right_text(f, &s, right, 1, SUB) - 8;
+    let _ = write!(s, "{in_game}");
+    right = right_text(f, &s, right, 1, TEXT) - 4;
+    right -= icon(f, &GAME_ICON, right - 13, 4, SUB) + 10;
     if pages > 1 {
-        s.clear();
-        let _ = write!(s, "{}/{}", page % pages + 1, pages);
-        right = small_right(f, &s, right, 5, DIMTEXT) - 8;
+        for i in (0..pages.min(8)).rev() {
+            let on = i == page % pages;
+            dot(f, right - 2, 8, 2, if on { TEXT } else { DIMTEXT });
+            right -= 7;
+        }
     }
 
     // 左端: 時計と日付 (自分の居場所は出さない。VRChat 中はこの画面を見ないので)
@@ -89,6 +96,46 @@ fn head(f: &mut Frame<'_>, h: &Head<'_>, cards: &[Card<'_>], page: usize, pages:
         let _ = write!(s, "{}/{} {}", c.month, c.day, c.weekday_ja());
         f.text(&s, x, 1, right, SUB);
     }
+}
+
+/// 見出しの絵 ('#' が点)
+type Icon = [&'static str];
+
+/// ゲームのコントローラー (ゲームの中のフレンドの数)
+static GAME_ICON: [&str; 8] = [
+    ".###....###.",
+    "############",
+    "##.#####.###",
+    "#...###.#.##",
+    "##.#####.###",
+    "############",
+    "###......###",
+    ".##......##.",
+];
+
+/// 回る矢印 (最後に受け取った時刻)
+static SYNC_ICON: [&str; 9] = [
+    "..####.#.",
+    ".#....##.",
+    "#....###.",
+    "#........",
+    "#.......#",
+    "........#",
+    ".###....#",
+    ".##....#.",
+    ".#.####..",
+];
+
+/// 絵を描く。戻り値は幅
+fn icon(f: &mut Frame<'_>, rows: &Icon, x: i32, y: i32, c: u16) -> i32 {
+    for (r, row) in rows.iter().enumerate() {
+        for (col, b) in row.bytes().enumerate() {
+            if b == b'#' {
+                f.put(x + col as i32, y + r as i32, c);
+            }
+        }
+    }
+    rows.first().map_or(0, |r| r.len() as i32)
 }
 
 fn empty(f: &mut Frame<'_>) {

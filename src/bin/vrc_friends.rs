@@ -328,6 +328,8 @@ struct Shared {
     /// 名前を取れなかった / 覚えきれなかったワールド (次の読み直しまで取りに行かない)
     worlds_failed: Vec<u32, 32>,
     link: Link,
+    /// VRChat から最後にデータを受け取った UNIX 時刻 (0 = まだ)。見出しに小さく出す
+    synced_unix: u32,
     /// 最初の一覧を読み終えた
     loaded: bool,
     /// 一覧を読み直している (画面はそのまま)
@@ -350,6 +352,7 @@ impl Shared {
             notices: Vec::new(),
             worlds_failed: Vec::new(),
             link: Link::Syncing,
+            synced_unix: 0,
             loaded: false,
             syncing: false,
             need_resync: false,
@@ -628,6 +631,19 @@ fn set_clock(unix: u64) {
     let up = Instant::now().as_secs();
     if let Ok(v) = u32::try_from(unix.saturating_sub(up)) {
         UNIX_MINUS_UPTIME.store(v, Ordering::Relaxed);
+    }
+}
+
+/// 今の UNIX 時刻。まだ分からなければ None
+fn unix_now() -> Option<u32> {
+    let base = UNIX_MINUS_UPTIME.load(Ordering::Relaxed);
+    (base != 0).then(|| base.saturating_add(Instant::now().as_secs() as u32))
+}
+
+/// VRChat からデータを受け取った (見出しの「最後に受け取った時刻」を進める)
+fn mark_synced(s: &mut Shared) {
+    if let Some(t) = unix_now() {
+        s.synced_unix = t;
     }
 }
 
@@ -1301,7 +1317,10 @@ async fn pipeline_session(
     let mut pong: Option<Vec<u8, 125>> = None;
     let mut closed = false;
     let handle = |frame: ws::Frame<'_>, pong: &mut Option<Vec<u8, 125>>, closed: &mut bool| match frame {
-        ws::Frame::Message { text: true, payload } => apply_pipeline(payload, shared),
+        ws::Frame::Message { text: true, payload } => {
+            apply_pipeline(payload, shared);
+            mark_synced(&mut shared.borrow_mut());
+        }
         ws::Frame::Message { .. } => {}
         ws::Frame::TooBig { len } => {
             defmt::warn!("pipeline message too big ({} B), resync later", len);
@@ -1470,6 +1489,7 @@ async fn rest_loop(
             match result {
                 Ok(()) => {
                     next_resync = Instant::now() + RESYNC_EVERY;
+                    mark_synced(&mut shared.borrow_mut());
                     icons.borrow_mut().clear_failed();
                     shared.borrow_mut().worlds_failed.clear();
                 }
@@ -1923,6 +1943,7 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize, n
     };
     let head = Head {
         clock: clock_now(),
+        synced: (s.synced_unix != 0).then(|| Clock::from_unix_jst(u64::from(s.synced_unix))),
         online: s.friends.len(),
         favorites: s.favorites.ids.len(),
         link: s.link,

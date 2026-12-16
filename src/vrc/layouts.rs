@@ -91,6 +91,8 @@ impl Clock {
 pub struct Head<'a> {
     /// 今の日時。分からなければ None
     pub clock: Option<Clock>,
+    /// VRChat から最後にデータを受け取った日時。まだなら None
+    pub synced: Option<Clock>,
     pub online: usize,
     pub favorites: usize,
     pub link: Link,

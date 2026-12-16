@@ -553,6 +553,7 @@ fn next_cards(s: &[(Next, Vec<u16>)]) -> Vec<Card<'_>> {
 fn next_head() -> Head<'static> {
     Head {
         clock: Some(Clock { month: 12, day: 16, weekday: 3, hour: 16, minute: 15 }),
+        synced: Some(Clock { month: 12, day: 16, weekday: 3, hour: 16, minute: 14 }),
         online: 9,
         favorites: 18,
         link: Link::Live,
