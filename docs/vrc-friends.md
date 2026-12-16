@@ -28,6 +28,8 @@
      地はそのワールドのサムネイルを暗くしたもの (取れていなければ無地)。自分と同じインスタンスの人は左端の水色の線と水色のワールド名。
    - 見出し: 左に自分のワールドと人数・移ってからの時間、右にページとオンライン人数と pipeline の状態の点
      (つながっている / つなぎ中 / 切れている)。
+   - 字は Noto Sans CJK JP のアンチエイリアス (本文 Regular 14 px、通知の名前 Bold 24 px、小さな数字 Regular 11 px。
+     `src/font/noto.rs`、表は `fonts/noto-sans-cjk/`)。通知の名前の漢字は大きな表に無いので、本文の字を拡大して描く。
    - フレンドがゲームに入る (friend-online) か Web でオンラインになると、スマホの通知のような角の丸い札を 6 秒出し
      (`clean::draw_login_popup`)、10 分間名前を黄色にする。札は下の画面を少し暗くして上から降りてきて止まり、
      最後は上へ戻る (その間は約 30 fps で描き直し、ページは送らない)。中身は左にアイコン、右に大きな名前と「いま」、
@@ -67,6 +69,11 @@ data 区画を消すか、VRChat の Web でセッションを切ってくださ
 「ログインを確かめてる…」のまま固まった。MSPLIM を設定し、panic / HardFault / スタック溢れは記録してリセットする。
 次の起動の最初の画面に「前回止まって再起動した」と理由を 5 秒出す。
 
+## フラッシュ (プログラム)
+
+1 スロット 1,920 KB のうち約 1,640 KB (`llvm-size -A` の `.text` + `.rodata`)。字の表が約 480 KB
+(東雲 218 KB の代わり)。残りは約 280 KB。
+
 ## ファイル
 
 | ファイル | 中身 |
@@ -78,6 +85,7 @@ data 区画を消すか、VRChat の Web でセッションを切ってくださ
 | `src/vrc/pipeline.rs` | pipeline のメッセージ (二重に JSON になった content) の読み方 |
 | `src/vrc/ws.rs` | WebSocket のハンドシェイクとフレーム |
 | `src/vrc/png.rs` | 少ない RAM で PNG を読んで 40×40 にする |
+| `src/font/noto.rs` / `fonts/noto-sans-cjk/` | 画面の字 (Noto Sans CJK JP の表、`tools/ui-sim/gen_notofont.py` で作る) |
 | `src/vrc/store.rs` / `flash_store.rs` | ログインとアイコンのフラッシュ上の形と読み書き |
 
 テストは `tools/ticker-tests` (`vrc_live_tests.rs`、`vrc_tests.rs`)。

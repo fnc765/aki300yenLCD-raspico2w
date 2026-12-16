@@ -17,7 +17,7 @@ use crate::vrc::design::{
     text_width,
 };
 use crate::vrc::screen::{Frame, HEIGHT, WIDTH, rgb};
-use crate::font::shinonome;
+use crate::font::noto::{self, Font};
 
 /// 「NEW」の目印
 pub const NEW: u16 = rgb(63, 52, 8);
@@ -91,23 +91,33 @@ fn small_glyph(ch: char) -> Option<[u8; 7]> {
 
 /// 小さな文字の幅
 pub fn small_width(s: &str) -> i32 {
-    (s.chars().count() as i32 * 6 - 1).max(0)
+    s.chars().map(small_advance).sum()
+}
+
+/// 小さな字の送り幅。人の形 (`@`) だけは手で描いた 5 px の絵
+fn small_advance(ch: char) -> i32 {
+    if ch == '@' { 6 } else { noto::SMALL.advance(ch) }
 }
 
 /// 小さな文字を描く。戻り値は描いた後の x
+/// 小さな字 (Noto Sans CJK JP 11 px、数字の高さ 8 px) を描く。`y` は数字の上端。戻り値は描いた後の x
 pub fn small_text(f: &mut Frame<'_>, s: &str, x: i32, y: i32, c: u16) -> i32 {
     let mut cx = x;
     for ch in s.chars() {
-        if let Some(rows) = small_glyph(ch) {
-            for (r, bits) in rows.iter().enumerate() {
-                for col in 0..5 {
-                    if bits & (0x10 >> col) != 0 {
-                        f.put(cx + col, y + r as i32, c);
+        if ch == '@' {
+            if let Some(rows) = small_glyph(ch) {
+                for (r, bits) in rows.iter().enumerate() {
+                    for col in 0..5 {
+                        if bits & (0x10 >> col) != 0 {
+                            f.put(cx + col, y + 1 + r as i32, c);
+                        }
                     }
                 }
             }
+        } else if let Some(g) = noto::SMALL.glyph(ch) {
+            Font::draw_glyph(&g, cx, y, i32::MAX, &mut |px, py, a| f.mix(px, py, c, a));
         }
-        cx += 6;
+        cx += small_advance(ch);
     }
     cx
 }
@@ -121,12 +131,72 @@ pub fn pill(f: &mut Frame<'_>, s: &str, x: i32, y: i32, bg: u16, fg: u16) -> i32
     w
 }
 
-/// 東雲を 2 倍で描く (名前を大きく出す)
+/// 大きな字の行の高さ (px)。`big_text` の `y` は行の上端
+pub const BIG_LINE: i32 = 26;
+
+/// 大きな字の [`noto::BODY`] からの拡大率 (14 px → 24 px)
+const BIG_NUM: i32 = 12;
+const BIG_DEN: i32 = 7;
+
+/// 名前を大きく描く (Noto Sans CJK JP Bold 24 px)。大きな表に無い字 (漢字など) は、[`noto::BODY`] の字を
+/// 線形補間で拡大して描く。`y` は行の上端 (高さ [`BIG_LINE`])。戻り値は描いた後の x
 pub(crate) fn big_text(f: &mut Frame<'_>, s: &str, x: i32, y: i32, right: i32, c: u16) -> i32 {
-    shinonome::draw_text(s, 0, 0, (right - x) / 2, |px, py| {
-        f.fill(x + px * 2, y + py * 2, 2, 2, c);
-    }) * 2
-        + x
+    let mut cursor = x;
+    for ch in s.chars() {
+        if cursor >= right {
+            break;
+        }
+        if let Some(g) = noto::BIG.glyph(ch) {
+            Font::draw_glyph(&g, cursor, y, right, &mut |px, py, a| f.mix(px, py, c, a));
+            cursor += i32::from(g.advance);
+        } else {
+            cursor += scaled_body_glyph(f, ch, cursor, y, right, c);
+        }
+    }
+    cursor
+}
+
+/// [`noto::BODY`] の字を `BIG_NUM / BIG_DEN` 倍に (線形補間で) 拡大して描き、送り幅を返す。
+/// ベースラインは大きな字に揃える
+fn scaled_body_glyph(f: &mut Frame<'_>, ch: char, x: i32, y: i32, right: i32, c: u16) -> i32 {
+    let body = &noto::BODY;
+    let Some(g) = body.glyph(ch).or_else(|| body.glyph('\u{25a1}')) else {
+        return 0;
+    };
+    let scale = |v: i32| (v * BIG_NUM * 2 + BIG_DEN) / (BIG_DEN * 2);
+    let (w, h) = (i32::from(g.width), i32::from(g.height));
+    // ベースラインからの上端の位置を拡大し、大きな字のベースラインに合わせる
+    let top = noto::BIG.baseline() - scale(body.baseline() - i32::from(g.top));
+    let left = x + scale(i32::from(g.x_offset));
+    let (tw, th) = (scale(w), scale(h));
+    let at = |cx: i32, cy: i32| -> i32 {
+        if cx < 0 || cy < 0 || cx >= w || cy >= h {
+            0
+        } else {
+            i32::from(g.alpha_at(cx as usize, cy as usize))
+        }
+    };
+    for ty in 0..th {
+        // 元の字の座標 (1/256 px)。画素の中心どうしを合わせる
+        let sy = ((2 * ty + 1) * BIG_DEN * 128) / BIG_NUM - 128;
+        let (y0, wy) = (sy.div_euclid(256), sy.rem_euclid(256));
+        for tx in 0..tw {
+            let px = left + tx;
+            if px >= right {
+                break;
+            }
+            let sx = ((2 * tx + 1) * BIG_DEN * 128) / BIG_NUM - 128;
+            let (x0, wx) = (sx.div_euclid(256), sx.rem_euclid(256));
+            let top_row = at(x0, y0) * (256 - wx) + at(x0 + 1, y0) * wx;
+            let bottom_row = at(x0, y0 + 1) * (256 - wx) + at(x0 + 1, y0 + 1) * wx;
+            // Regular を拡大すると Bold の中で細く薄く見えるので、濃さを 1.7 倍にして太らせる
+            let a = ((top_row * (256 - wy) + bottom_row * wy) >> 16) * 17 / 10;
+            if a > 0 {
+                f.mix(px, y + top + ty, c, a.min(255) as u8);
+            }
+        }
+    }
+    scale(i32::from(g.advance))
 }
 
 // ============================================================

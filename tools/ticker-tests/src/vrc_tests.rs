@@ -713,6 +713,13 @@ fn clean_previews() {
     clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &h, &c, 0);
     clean::draw_login_popup(&mut Frame(&mut data), &who, NoticeKind::Online, 2000);
     save_ppm("clean_login_popup", &data);
+    // 漢字の名前 (大きな字の表に無い字は本文の字を拡大して描く)
+    let mut kanji = who;
+    kanji.name = "黒鉄の魔法使い";
+    let mut data = new_frame();
+    clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &h, &c, 0);
+    clean::draw_login_popup(&mut Frame(&mut data), &kanji, NoticeKind::Online, 2000);
+    save_ppm("clean_login_popup_kanji", &data);
     // 動き: VRC_ANIM_DIR があれば 30 fps のコマを書く (ffmpeg で GIF にする)
     if let Ok(dir) = std::env::var("VRC_ANIM_DIR") {
         let mut n = 0;
@@ -732,4 +739,32 @@ fn clean_previews() {
     let out = Head { online: 0, me: MePlace { world: "", users: None, since_min: None, instance: 0 }, ..next_head() };
     clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &out, &[], 0);
     save_ppm("clean_empty", &data);
+}
+
+#[test]
+fn noto_font_tables_are_read() {
+    use crate::noto::{BIG, BODY, SMALL};
+    assert_eq!((BODY.line(), BODY.baseline()), (14, 12));
+    // 漢字・かな・ASCII・記号は本文の表にある
+    for ch in ['漢', 'あ', 'ア', 'A', 'g', '…', '♡', '★', 'é'] {
+        let g = BODY.glyph(ch).unwrap_or_else(|| panic!("{ch} がない"));
+        assert!(g.width > 0 && g.height > 0 && g.advance > 0, "{ch}");
+    }
+    // 全角は 14 px 幅、上端は行の中に収まる
+    let kan = BODY.glyph('漢').unwrap();
+    assert_eq!(kan.advance, 14);
+    assert!(kan.top >= 0 && i32::from(kan.top) + i32::from(kan.height) <= 15);
+    // 収録外 (絵文字) は □ の幅で送る
+    assert_eq!(BODY.advance('😀'), BODY.advance('□'));
+    assert!(BODY.text_width("Kurogane") < 14 * 8);
+    // 大きな表は漢字を持たない (本文を拡大する)、小さな表は数字を持つ
+    assert!(BIG.glyph('漢').is_none() && BIG.glyph('K').is_some() && BIG.glyph('ぁ').is_some());
+    assert!(SMALL.glyph('7').is_some() && SMALL.glyph('あ').is_none());
+    // 描くとアルファが出る
+    let mut n = 0;
+    BODY.draw_text("漢", 0, 0, 100, |_, _, a| {
+        assert!(a > 0);
+        n += 1;
+    });
+    assert!(n > 20);
 }

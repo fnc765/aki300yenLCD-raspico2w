@@ -15,7 +15,7 @@ use heapless::String;
 
 use crate::vrc::api::UserStatus;
 use crate::vrc::screen::{Frame, HEIGHT, WIDTH, rgb};
-use crate::font::shinonome;
+use crate::font::noto;
 
 // ============================================================
 // 色
@@ -140,7 +140,7 @@ fn text(f: &mut Frame<'_>, s: &str, x: i32, y: i32, right: i32, c: u16) -> i32 {
 }
 
 pub(crate) fn text_width(s: &str) -> i32 {
-    shinonome::text_width(s) as i32
+    noto::BODY.text_width(s)
 }
 
 /// 幅に収まらなければ末尾を「…」にした文字列
@@ -153,7 +153,7 @@ pub(crate) fn fit<const N: usize>(s: &str, width: i32) -> String<N> {
     let ell = text_width("…");
     let mut w = 0;
     for ch in s.chars() {
-        let a = i32::from(shinonome::advance_of(ch));
+        let a = noto::BODY.advance(ch);
         if w + a + ell > width {
             break;
         }
