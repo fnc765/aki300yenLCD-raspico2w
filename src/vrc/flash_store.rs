@@ -156,6 +156,11 @@ impl IconCache {
         self.failed.clear();
     }
 
+    /// 今いる人の絵 (`in_use`) を追い出さずに書けるか ([`super::store::has_spare_slot`])
+    pub fn has_spare(&self, in_use: impl Fn(&str) -> bool) -> bool {
+        self.count > 0 && super::store::has_spare_slot(&self.slots[..self.count], in_use)
+    }
+
     /// アイコンを書く。`in_use` は今いる人のアイコンの鍵か (そのスロットはなるべく残す)。
     /// `buf` は [`ICON_SLOT_LEN`] 以上の作業用
     pub fn store(

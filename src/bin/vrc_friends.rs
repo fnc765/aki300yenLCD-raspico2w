@@ -681,6 +681,41 @@ fn set_clock(unix: u64) {
     }
 }
 
+/// `GET /auth/user` で自分の前回ログインと居場所を読み直す。
+/// 読み手を一覧の読み直しの future に置かないよう、別の future にしておく
+async fn read_me(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: &str, shared: &RefCell<Shared>) -> Result<Reply, CallError> {
+    let mut last_login = TopString::<32>::new("last_login");
+    let mut my_location = MyLocationReader::default();
+    let reply = call_api(last, net, bufs, Method::GET, "/auth/user", None, Some(cookie), |e| {
+        last_login.on_event(e);
+        my_location.on_event(e);
+    })
+    .await;
+    if matches!(reply, Ok(Reply { status: 200, .. })) {
+        apply_me(&mut shared.borrow_mut(), last_login.value.as_deref(), &my_location);
+    }
+    reply
+}
+
+/// 読み直しで読んだ自分の前回ログインと居場所を入れる。居場所が変わっていたら、移った時刻は分からないので 0 にする。
+/// (一覧の読み直しのスタックを増やさないよう、別の関数にしておく)
+#[inline(never)]
+fn apply_me(s: &mut Shared, last_login: Option<&str>, reader: &MyLocationReader) {
+    let t = login_unix(last_login);
+    if t != 0 {
+        s.my_last_login = t;
+    }
+    let location = reader.result();
+    if s.my_location != location {
+        defmt::info!("resync: my location changed while away");
+        s.my_location = location;
+        s.my_moved_at = 0;
+        let mine = s.my_location.clone();
+        s.note_instance(&mine);
+        s.dirty = true;
+    }
+}
+
 /// `last_login` を UNIX 時刻に (読めなければ 0)
 fn login_unix(v: Option<&str>) -> u32 {
     v.and_then(api::iso_unix).and_then(|t| u32::try_from(t).ok()).unwrap_or(0)
@@ -1613,15 +1648,19 @@ async fn rest_loop(
             continue;
         }
 
-        // ワールドのサムネイル (画面に出る順。各枠の背景にする)
+        // ワールドのサムネイル (画面に出る順。各枠の背景にする)。
+        // 今いる人のアイコンやサムネイルを追い出さないと入らないときは取らない (追い出し合いで取り直し続けないように)
         let thumb_job = {
             let s = shared.borrow();
             let c = icons.borrow();
-            s.friends.iter().find_map(|f| {
-                let w = s.world(&f.world)?;
-                let r = api::icon_request(&w.thumb)?;
-                (c.find(&r.key).is_none() && !c.is_failed(&r.key)).then_some((r, w.thumb.clone()))
-            })
+            s.friends
+                .iter()
+                .find_map(|f| {
+                    let w = s.world(&f.world)?;
+                    let r = api::icon_request(&w.thumb)?;
+                    (c.find(&r.key).is_none() && !c.is_failed(&r.key)).then_some((r, w.thumb.clone()))
+                })
+                .filter(|_| c.has_spare(|key| image_in_use(&s, key)))
         };
         if let Some((request, url)) = thumb_job {
             match noinline(fetch_icon(net, bufs, last, cookie, &request, &url, png)).await {
@@ -1747,13 +1786,8 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
     shared.borrow_mut().syncing = true;
     let mut path: String<96> = String::new();
 
-    // --- 自分の前回ログイン (`GET /auth/user` の `last_login`) ---
-    let mut last_login = TopString::<32>::new("last_login");
-    check(call_api(last, net, bufs, Method::GET, "/auth/user", None, Some(cookie), |e| last_login.on_event(e)).await)?;
-    let t = login_unix(last_login.value.as_deref());
-    if t != 0 {
-        shared.borrow_mut().my_last_login = t;
-    }
+    // --- 自分の前回ログインと居場所 (`GET /auth/user`)。pipeline が切れている間に動いていても合わせ直す ---
+    check(noinline(read_me(net, bufs, last, cookie, shared)).await)?;
 
     // --- お気に入り (100 件ずつ)。全部読めてから入れ替える ---
     let mut fresh = Favorites { ids: Vec::new(), per_group: [0; api::FAVORITE_GROUPS], dropped: 0 };

@@ -137,6 +137,11 @@ fn icon_slot_round_trip_and_choice() {
     assert_eq!(pick_slot(&[s("a", 5), s("b", 1), s("c", 3)], |k| k == "b"), 2);
     // 全部使っていれば一番古いもの
     assert_eq!(pick_slot(&[s("a", 5), s("b", 1), s("c", 3)], |_| true), 1);
+    // 今いる人の絵を追い出さずに書けるか
+    assert!(has_spare_slot(&[s("a", 1), None], |_| true));
+    assert!(has_spare_slot(&[s("a", 1), s("b", 2)], |k| k == "a"));
+    assert!(!has_spare_slot(&[s("a", 1), s("b", 2)], |_| true));
+    assert!(!has_spare_slot(&[], |_| false));
 }
 
 // ------------------------------------------------------------

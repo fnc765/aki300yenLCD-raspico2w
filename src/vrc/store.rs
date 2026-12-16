@@ -151,6 +151,12 @@ impl IconSlot {
 }
 
 /// 新しいアイコンを書くスロットを選ぶ: 空き → 今いる人に使われていない中で一番古い → 一番古い
+/// 今いる人の絵を追い出さずに書ける枠 (空き、または使っていない絵の枠) があるか。
+/// 無いのにサムネイルを書くと、アイコンとサムネイルが互いを追い出し合って取り直し続ける
+pub fn has_spare_slot(slots: &[Option<IconSlot>], in_use: impl Fn(&str) -> bool) -> bool {
+    slots.iter().any(|s| s.as_ref().is_none_or(|s| !in_use(&s.key)))
+}
+
 pub fn pick_slot(slots: &[Option<IconSlot>], in_use: impl Fn(&str) -> bool) -> usize {
     if let Some(i) = slots.iter().position(Option::is_none) {
         return i;
