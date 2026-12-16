@@ -279,7 +279,7 @@ struct Shared {
     favorites: Favorites,
     friends: Vec<OnlineFriend, ONLINE_MAX>,
     worlds: Vec<(WorldId, WorldName), WORLDS_MAX>,
-    /// 名前を取れなかったワールド (何度も取りに行かない)
+    /// 名前を取れなかった / 覚えきれなかったワールド (次の読み直しまで取りに行かない)
     worlds_failed: Vec<u32, 32>,
     link: Link,
     /// 最初の一覧を読み終えた
@@ -323,18 +323,27 @@ impl Shared {
         self.worlds.iter().find(|(w, _)| w.as_str() == id).map(|(_, n)| n.as_str())
     }
 
-    fn add_world(&mut self, id: &str, name: &str) {
+    /// ワールド名を覚える。埋まっていれば誰もいないワールドを忘れる。
+    /// 全部に誰かいて覚えられなければ false (取り直しを繰り返さないよう、呼んだ側で控える)
+    fn add_world(&mut self, id: &str, name: &str) -> bool {
         if id.is_empty() || self.world_name(id).is_some() {
-            return;
+            return true;
         }
         if self.worlds.is_full() {
-            self.worlds.remove(0);
+            let friends = &self.friends;
+            match self.worlds.iter().position(|(w, _)| !friends.iter().any(|f| f.world == *w)) {
+                Some(i) => {
+                    self.worlds.remove(i);
+                }
+                None => return false,
+            }
         }
         let mut w = WorldId::new();
         let mut n = WorldName::new();
         let _ = w.push_str(id);
         copy_trim(&mut n, name);
         let _ = self.worlds.push((w, n));
+        true
     }
 }
 
@@ -1015,6 +1024,11 @@ async fn pipeline_loop(net: &Net<'_>, wb: &mut WsBufs, token: &str, shared: &Ref
     let mut down_since: Option<Instant> = None;
     loop {
         set_link(shared, if failures >= 3 { Link::Offline } else { Link::Syncing });
+        // 429 で全体を止めている間はつなぎに行かない
+        let blocked = blocked_secs();
+        if blocked > 0 {
+            Timer::after_secs(u64::from(blocked)).await;
+        }
         match noinline(pipeline_session(net, wb, token, shared, &mut down_since)).await {
             Session::WasLive => {
                 failures = 0;
@@ -1108,6 +1122,10 @@ async fn pipeline_session(
             Ok(len) => break len,
             Err(HandshakeError::Incomplete) => continue,
             Err(HandshakeError::Status(401 | 403)) => return Session::Unauthorized,
+            Err(HandshakeError::Status(429)) => {
+                on_rate_limited(ws::retry_after(&head[..got]).unwrap_or(0));
+                return Session::Failed;
+            }
             Err(e) => {
                 defmt::warn!("pipeline handshake: {:?}", defmt::Debug2Format(&e));
                 return Session::Failed;
@@ -1198,7 +1216,7 @@ fn apply_pipeline(payload: &mut [u8], shared: &RefCell<Shared>) {
     let mut s = shared.borrow_mut();
     let s = &mut *s;
     if let (Some(name), Some((_, world, _))) = (&ev.world_name, &ev.location) {
-        s.add_world(world, name);
+        let _ = s.add_world(world, name);
     }
     let pos = s.friends.iter().position(|f| f.id == ev.user_id);
     defmt::info!("pipeline {} {} (listed {})", pipeline::kind_label(kind), ev.user_id.as_str(), pos.is_some());
@@ -1216,7 +1234,9 @@ fn apply_pipeline(payload: &mut [u8], shared: &RefCell<Shared>) {
     if !s.favorites.contains(&ev.user_id) {
         return;
     }
-    let merged = ev.merged(kind, pos.map(|i| &s.friends[i]));
+    let mut merged = ev.merged(kind, pos.map(|i| &s.friends[i]));
+    // pipeline が知らせてきた人はオンラインと確かめられた
+    merged.stale = false;
     match pos {
         Some(i) => s.friends[i] = merged,
         None => {
@@ -1325,8 +1345,11 @@ async fn rest_loop(
             let mut s = shared.borrow_mut();
             match (reply, name.value) {
                 (Ok(Reply { status: 200, .. }), Some(n)) => {
-                    s.add_world(&world, &n);
-                    s.dirty = true;
+                    if s.add_world(&world, &n) {
+                        s.dirty = true;
+                    } else if s.worlds_failed.push(api::fnv1a(world.as_bytes())).is_err() {
+                        s.worlds_failed.clear();
+                    }
                 }
                 (Ok(Reply { status: 429, .. }), _) => {
                     drop(s);
@@ -1366,22 +1389,14 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
     shared.borrow_mut().syncing = true;
     let mut path: String<96> = String::new();
 
-    // --- お気に入り (100 件ずつ) ---
-    {
-        let mut s = shared.borrow_mut();
-        s.favorites.ids.clear();
-        s.favorites.per_group = [0; api::FAVORITE_GROUPS];
-        s.favorites.dropped = 0;
-    }
+    // --- お気に入り (100 件ずつ)。全部読めてから入れ替える ---
+    let mut fresh = Favorites { ids: Vec::new(), per_group: [0; api::FAVORITE_GROUPS], dropped: 0 };
     let mut offset: u16 = 0;
     loop {
         path.clear();
         let _ = write!(path, "/favorites?type=friend&n={}&offset={}", FAVORITES_PAGE, offset);
         let mut reader = FavoritesReader::default();
-        let reply = call_api(last, net, bufs, Method::GET, &path, None, Some(cookie), |e| {
-            reader.on_event(e, &mut shared.borrow_mut().favorites)
-        })
-        .await;
+        let reply = call_api(last, net, bufs, Method::GET, &path, None, Some(cookie), |e| reader.on_event(e, &mut fresh)).await;
         check(reply)?;
         if reader.entries < FAVORITES_PAGE || usize::from(offset) + usize::from(FAVORITES_PAGE) >= api::FAVORITES_MAX {
             break;
@@ -1390,25 +1405,38 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
     }
 
     // --- オンラインのフレンド (50 件ずつ、お気に入りだけ残す) ---
-    shared.borrow_mut().friends.clear();
-    if !shared.borrow().favorites.ids.is_empty() {
+    // 今の一覧を「未確認」にして、読めた人を書き換えていく。途中で失敗したら前の一覧のまま
+    for f in shared.borrow_mut().friends.iter_mut() {
+        f.stale = true;
+    }
+    let mut result = Ok(());
+    if !fresh.ids.is_empty() {
         for page in 0..FRIENDS_PAGES_MAX {
             path.clear();
             let _ = write!(path, "/auth/user/friends?offline=false&n={}&offset={}", FRIENDS_PAGE, page * FRIENDS_PAGE);
             let mut reader = FriendsReader::default();
             let reply = call_api(last, net, bufs, Method::GET, &path, None, Some(cookie), |e| {
-                let mut s = shared.borrow_mut();
-                let s = &mut *s;
-                reader.on_event(e, &s.favorites, &mut s.friends);
+                reader.on_event(e, &fresh, &mut shared.borrow_mut().friends);
             })
             .await;
-            check(reply)?;
+            if let Err(e) = check(reply) {
+                result = Err(e);
+                break;
+            }
             if reader.entries < FRIENDS_PAGE {
                 break;
             }
         }
     }
     let mut s = shared.borrow_mut();
+    if let Err(e) = result {
+        for f in s.friends.iter_mut() {
+            f.stale = false;
+        }
+        return Err(e);
+    }
+    s.friends.retain(|f| !f.stale);
+    s.favorites = fresh;
     api::sort_online(&mut s.friends);
     s.loaded = true;
     defmt::info!("resync: favorites {}, online {}", s.favorites.ids.len(), s.friends.len());

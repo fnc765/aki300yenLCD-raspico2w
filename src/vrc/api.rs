@@ -336,6 +336,8 @@ pub struct OnlineFriend {
     pub place: Place,
     /// アイコンの元の URL ([`pick_icon`] で選んだもの)。無ければ空
     pub icon: IconUrl,
+    /// 一覧の読み直しでまだ確かめられていない (読み直しが最後まで済んだら、これが残っている人を外す)
+    pub stale: bool,
 }
 
 /// 一言 (VRChat は 32 文字まで。UTF-8 で長くなるので余裕を持つ)
@@ -495,10 +497,22 @@ impl FriendsReader {
             },
             Event::End { kind: Kind::Object, depth: 2 } => {
                 self.entries = self.entries.saturating_add(1);
-                if favorites.contains(&self.current.id) && !out.iter().any(|f| f.id == self.current.id) {
+                if favorites.contains(&self.current.id) {
                     self.matched = self.matched.saturating_add(1);
                     self.user.apply(&mut self.current);
-                    let _ = out.push(core::mem::take(&mut self.current));
+                    let f = core::mem::take(&mut self.current);
+                    // 一覧にいれば書き換える (読み直しの途中で失敗しても、前の一覧が残るように)
+                    if let Some(o) = out.iter_mut().find(|o| o.id == f.id) {
+                        *o = f;
+                        return;
+                    }
+                    // 埋まっていれば、まだ確かめていない人を先に外す
+                    if out.is_full()
+                        && let Some(i) = out.iter().position(|o| o.stale)
+                    {
+                        out.remove(i);
+                    }
+                    let _ = out.push(f);
                 }
             }
             _ => {}

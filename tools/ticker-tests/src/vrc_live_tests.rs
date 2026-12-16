@@ -158,6 +158,8 @@ fn ws_key_and_handshake() {
     assert_eq!(&ok[n..], b"\x81\x02hi");
     assert_eq!(ws::handshake_response(b"HTTP/1.1 101 Switching"), Err(HandshakeError::Incomplete));
     assert_eq!(ws::handshake_response(b"HTTP/1.1 401 Unauthorized\r\n\r\n"), Err(HandshakeError::Status(401)));
+    assert_eq!(ws::retry_after(b"HTTP/1.1 429 Too Many Requests\r\nretry-after: 90\r\n\r\n"), Some(90));
+    assert_eq!(ws::retry_after(b"HTTP/1.1 429 Too Many Requests\r\n\r\n"), None);
 }
 
 /// サーバーのフレーム (マスク無し) を作る

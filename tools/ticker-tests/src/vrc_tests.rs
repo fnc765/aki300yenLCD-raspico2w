@@ -185,6 +185,29 @@ fn friends_keep_only_favorites_and_sort() {
     assert_eq!(out[1].status, UserStatus::Busy);
 }
 
+/// 読み直しは今の一覧を書き換える (同じ人を二重に入れない、まだ確かめていない人の印を消す)
+#[test]
+fn friends_resync_updates_in_place() {
+    let mut fav = Favorites::default();
+    assert!(fav.insert("usr_b"));
+    assert!(fav.insert("usr_c"));
+    let mut out = heapless::Vec::<OnlineFriend, ONLINE_MAX>::new();
+    let first = r#"[{"id":"usr_b","displayName":"B","status":"busy","location":"private"},{"id":"usr_c","displayName":"C","status":"active","location":"offline"}]"#;
+    let mut r = FriendsReader::default();
+    feed_all(first.as_bytes(), 3, |e| r.on_event(e, &fav, &mut out));
+    assert_eq!(out.len(), 2);
+    for f in out.iter_mut() {
+        f.stale = true;
+    }
+    let again = r#"[{"id":"usr_b","displayName":"B2","status":"join me","location":"private"}]"#;
+    let mut r = FriendsReader::default();
+    feed_all(again.as_bytes(), 3, |e| r.on_event(e, &fav, &mut out));
+    assert_eq!(out.len(), 2);
+    let b = out.iter().find(|f| f.id == "usr_b").unwrap();
+    assert_eq!((b.name.as_str(), b.stale), ("B2", false));
+    assert!(out.iter().find(|f| f.id == "usr_c").unwrap().stale);
+}
+
 #[test]
 fn error_message_is_read() {
     let mut r = ErrorReader::default();
