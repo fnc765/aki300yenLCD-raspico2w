@@ -376,12 +376,27 @@ pub struct OnlineFriend {
     /// インスタンスの鍵 (居場所の文字列の hash、[`instance_key`]。0 = 分からない / プライベート / Web)。
     /// 文字列そのものは端末側のインスタンスの表にだけ置く (RAM を食うので)
     pub instance: u32,
-    /// 今の居場所に移った時刻 (起動からの秒 + 1。0 = 端末が移動を見ていない)。端末側で書く
+    /// 今の居場所を初めて確認した時刻 (起動からの秒 + 1。0 = 計測対象外)
     pub moved_at: u32,
     /// ログインした時刻 (同上)。端末側で書く
     pub online_at: u32,
     /// 一覧の読み直しでまだ確かめられていない (読み直しが最後まで済んだら、これが残っている人を外す)
     pub stale: bool,
+}
+
+impl OnlineFriend {
+    /// 一覧と移動通知で同じ基準を使う。private は非公開状態が続いている時間。
+    pub fn observe_location(&mut self, previous: Option<&Self>, now: u32) {
+        self.moved_at = if !self.in_game || matches!(self.place, Place::None | Place::Traveling) {
+            0
+        } else if let Some(old) = previous
+            && old.moved_at != 0 && old.world == self.world && old.instance == self.instance && old.place == self.place
+        {
+            old.moved_at
+        } else {
+            now
+        };
+    }
 }
 
 /// 一言 (VRChat は 32 文字まで。UTF-8 で長くなるので余裕を持つ)
@@ -591,6 +606,7 @@ pub fn icon_request(url: &str) -> Option<IconRequest> {
 /// 1 ページ分を読み、お気に入りの人だけを `out` に足す
 #[derive(Debug, Default)]
 pub struct FriendsReader {
+    observed_at: u32,
     /// このページの件数
     pub entries: u16,
     /// このページで見たお気に入りの数 (上限で落ちた分も含む)
@@ -602,6 +618,10 @@ pub struct FriendsReader {
 }
 
 impl FriendsReader {
+    pub fn new(observed_at: u32) -> Self {
+        Self { observed_at, ..Self::default() }
+    }
+
     /// id と location の順に依存せず、確定したお気に入りの居場所だけを返す。
     pub fn take_location(&mut self) -> Option<&str> {
         core::mem::take(&mut self.location_ready).then_some(self.location.as_str())
@@ -634,13 +654,13 @@ impl FriendsReader {
                     self.user.apply(&mut self.current);
                     let mut f = core::mem::take(&mut self.current);
                     // 一覧にいれば書き換える (読み直しの途中で失敗しても、前の一覧が残るように)。
-                    // 端末が見た時刻は残す (居場所が変わっていれば、いつ移ったかは分からない)
                     if let Some(o) = out.iter_mut().find(|o| o.id == f.id) {
                         f.online_at = o.online_at;
-                        f.moved_at = if o.instance == f.instance && o.world == f.world { o.moved_at } else { 0 };
+                        f.observe_location(Some(o), self.observed_at);
                         *o = f;
                         return;
                     }
+                    f.observe_location(None, self.observed_at);
                     // 埋まっていれば、まだ確かめていない人を先に外す
                     if out.is_full()
                         && let Some(i) = out.iter().position(|o| o.stale)

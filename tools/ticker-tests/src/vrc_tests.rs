@@ -984,3 +984,31 @@ fn animated_notice_reuses_pixels_without_sd_and_matches_uncropped_images() {
     assert!(clean::popup_stationary(5700));
     assert!(!clean::popup_stationary(5701));
 }
+
+#[test]
+fn world_labels_leave_room_for_counts_and_timers() {
+    let mut data = new_frame();
+    let mut cards = [Card { name: "名前", in_game: true, ..Default::default() }; 6];
+    for (i, title) in ["幻想的な夜の街並み", "日本語とEnglish", "The Black Cat", "プライベート", "星空の温泉", "雨の降る静かな部屋"].iter().enumerate() {
+        cards[i].place = title;
+        cards[i].since_min = Some([0, 1, 59, 60, 599, 600][i]);
+        cards[i].users = (i != 3).then_some((12, 32));
+    }
+    clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &next_head(), &cards, 0);
+    save_ppm("world_timer", &data);
+    let mut plain = new_frame();
+    for c in &mut cards { c.place = ""; }
+    clean::draw(&mut Frame(&mut plain), CleanLayout::Grid6Thumb, &next_head(), &cards, 0);
+    for i in 0..6 {
+        let start = (17 + 40 * (i / 3)) * WIDTH as usize + 134 * (i % 3);
+        let mut changed = false;
+        for row in 0..39 {
+            let x = start + row * WIDTH as usize;
+            if i != 3 {
+                assert_eq!(data[x + 98..x + 132], plain[x + 98..x + 132]);
+            }
+            changed |= data[x + 34..x + 98] != plain[x + 34..x + 98];
+        }
+        assert!(changed);
+    }
+}

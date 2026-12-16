@@ -7,6 +7,7 @@
 //! 自分と同じインスタンスは左端の水色の線で示す。通知は [`crate::vrc::layouts::draw_banner`] (見出しの帯) を使う。
 
 use core::fmt::Write as _;
+use crate::font::noto;
 
 use heapless::String;
 
@@ -244,9 +245,35 @@ fn name_text(f: &mut Frame<'_>, c: &Card<'_>, x: i32, y: i32, right: i32) {
     f.text(&n, x, y, right, if c.fresh { NEW } else { TEXT });
 }
 
-fn world_text(f: &mut Frame<'_>, c: &Card<'_>, x: i32, y: i32, right: i32) {
-    let p: String<96> = fit(place_of(c), right - x);
-    f.text(&p, x, y, right, if c.with_me { WITH_ME } else { SUB });
+// 英数字は人数と同じ 11 px。日本語は 14 px の字を縮めてフォント表の追加を避ける。
+fn world_text(f: &mut Frame<'_>, text: &str, x: i32, y: i32, right: i32, color: u16, shadow: bool) {
+    let scale = |v: i32| (v * 11 + 7).div_euclid(14);
+    let advance = |ch: char| if ch.is_ascii() { noto::SMALL.advance(ch) } else { scale(noto::BODY.advance(ch)) };
+    let clipped = text.chars().map(advance).sum::<i32>() > right - x;
+    let limit = if clipped { right - noto::SMALL.text_width("..") } else { right };
+    let mut draw = |offset: i32, ink| {
+        let mut pen = x;
+        for ch in text.chars() {
+            let width = advance(ch);
+            if pen + width > limit { break; }
+            let mut buf = [0; 4];
+            let glyph = ch.encode_utf8(&mut buf);
+            if ch.is_ascii() {
+                noto::SMALL.draw_text(glyph, pen, y, limit, |px, py, a| f.mix(px + offset, py + offset, ink, a));
+            } else {
+                noto::BODY.draw_text(glyph, 0, 0, 16, |px, py, a| {
+                    let px = pen + scale(px);
+                    if px < limit { f.mix(px + offset, y - 2 + scale(py) + offset, ink, a); }
+                });
+            }
+            pen += width;
+        }
+        if clipped {
+            noto::SMALL.draw_text("..", pen, y, right, |px, py, a| f.mix(px + offset, py + offset, ink, a));
+        }
+    };
+    if shadow { draw(1, BG); }
+    draw(0, color);
 }
 
 // ============================================================
@@ -337,12 +364,11 @@ pub fn draw_grid6_cell(f: &mut Frame<'_>, i: usize, c: &Card<'_>, thumbs: bool, 
     if pictured {
         let n: String<64> = fit(c.name, nr - tx);
         shadow_text(f, &n, tx, y + 3, nr, if c.fresh { NEW } else { TEXT });
-        let p: String<96> = fit(place_of(c), wr - tx);
-        shadow_text(f, &p, tx, y + 21, wr, if c.with_me { WITH_ME } else { TEXT });
     } else {
         name_text(f, c, tx, y + 3, nr);
-        world_text(f, c, tx, y + 21, wr);
     }
+    let color = if c.with_me { WITH_ME } else if pictured { TEXT } else { SUB };
+    world_text(f, place_of(c), tx, y + 24, wr, color, pictured);
 }
 
 // ============================================================
@@ -644,7 +670,6 @@ pub fn draw_login_popup(f: &mut Frame<'_>, who: &Card<'_>, kind: NoticeKind, ms:
     let x = f.text(words, tx, by, pr, accent);
     let place = place_of(who);
     if x + 24 < pr && !place.is_empty() {
-        let p: String<96> = fit(place, pr - x - 10);
-        f.text(&p, x + 10, by, pr, if who.with_me { WITH_ME } else { SUB });
+        world_text(f, place, x + 10, by + 3, pr, if who.with_me { WITH_ME } else { SUB }, false);
     }
 }

@@ -569,19 +569,19 @@ fn resync_keeps_times_seen_by_the_device() {
     assert!(fav.insert("usr_c"));
     let mut out = heapless::Vec::<OnlineFriend, ONLINE_MAX>::new();
     let list = r#"[{"id":"usr_b","displayName":"B","location":"wrld_a:1"},{"id":"usr_c","displayName":"C","location":"wrld_a:2"}]"#;
-    let mut r = FriendsReader::default();
+    let mut r = FriendsReader::new(200);
     scan(list, |e| r.on_event(e, &fav, &mut out));
     for f in out.iter_mut() {
         f.online_at = 100;
-        f.moved_at = 200;
+        assert_eq!(f.moved_at, 200);
     }
     let again = r#"[{"id":"usr_b","displayName":"B","location":"wrld_a:1"},{"id":"usr_c","displayName":"C","location":"wrld_a:3"}]"#;
-    let mut r = FriendsReader::default();
+    let mut r = FriendsReader::new(500);
     scan(again, |e| r.on_event(e, &fav, &mut out));
     let b = out.iter().find(|f| f.id == "usr_b").unwrap();
     let c = out.iter().find(|f| f.id == "usr_c").unwrap();
     assert_eq!((b.online_at, b.moved_at), (100, 200));
-    assert_eq!((c.online_at, c.moved_at), (100, 0));
+    assert_eq!((c.online_at, c.moved_at), (100, 500));
 }
 
 #[test]
@@ -645,4 +645,27 @@ fn friend_list_uses_icon_url_then_current_avatar_image() {
     }
     assert_eq!(icon_request(&online[0].icon).unwrap().api_path.as_deref(), Some("/image/file_a/3/128"));
     assert_eq!(icon_request(&online[1].icon).unwrap().api_path.as_deref(), Some("/image/file_b/5/128"));
+}
+
+#[test]
+fn location_timer_tracks_first_observation_and_resets_on_travel() {
+    let mut old = None;
+    for (now, location, start) in [
+        (10, "offline", 0),
+        (20, "private", 20),
+        (60, "private", 20),
+        (70, "traveling", 0),
+        (80, "private", 80),
+        (90, "wrld_x:1", 90),
+        (160, "wrld_x:1", 90),
+        (180, "wrld_x:2", 180),
+        (200, "wrld_y:2", 200),
+        (250, "offline", 0),
+    ] {
+        let mut friend = OnlineFriend::default();
+        set_location(&mut friend, location);
+        friend.observe_location(old.as_ref(), now);
+        assert_eq!(friend.moved_at, start);
+        old = Some(friend);
+    }
 }

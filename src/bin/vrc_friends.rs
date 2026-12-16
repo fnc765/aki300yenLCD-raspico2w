@@ -1723,13 +1723,7 @@ fn apply_pipeline(payload: &mut [u8], shared: &RefCell<Shared>) {
     // pipeline が知らせてきた人はオンラインと確かめられた
     merged.stale = false;
     // 居場所が変わった時刻、ログインした時刻、見出しの知らせ
-    let before = pos.map(|i| (s.friends[i].instance, s.friends[i].world.clone()));
-    let moved = before.as_ref().is_none_or(|(inst, world)| *inst != merged.instance || *world != merged.world);
-    if !merged.in_game {
-        merged.moved_at = 0;
-    } else if moved && matches!(kind, EventKind::Online | EventKind::Location) && ev.location.is_some() {
-        merged.moved_at = now;
-    }
+    merged.observe_location(pos.map(|i| &s.friends[i]), now);
     match kind {
         EventKind::Online => {
             merged.online_at = now;
@@ -2048,7 +2042,7 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
         for page in 0..FRIENDS_PAGES_MAX {
             path.clear();
             let _ = write!(path, "/auth/user/friends?offline=false&n={}&offset={}", FRIENDS_PAGE, page * FRIENDS_PAGE);
-            let mut reader = FriendsReader::default();
+            let mut reader = FriendsReader::new(now_s());
             let reply = call_api(last, net, bufs, Method::GET, &path, None, Some(cookie), |e| {
                 let mut s = shared.borrow_mut();
                 reader.on_event(e, &fresh, &mut s.friends);
@@ -2377,7 +2371,8 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, sd: &SdVolumeM
     {
         draw(i, Some((kind, *ms)));
     } else {
-        trace!("draw page={} avatars={} backgrounds={}", page + 1, avatars, thumbs);
+        let timed = cards.iter().skip(first).take(clean::GRID6_PER_PAGE).filter(|c| c.since_min.is_some()).count();
+        trace!("draw page={} avatars={} backgrounds={} timers={}", page + 1, avatars, thumbs, timed);
     }
     page
 }

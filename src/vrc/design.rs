@@ -77,7 +77,7 @@ pub struct Card<'a> {
     pub instance: u32,
     /// インスタンスの人数と定員 (`GET /instances/…`、取れていなければ None)
     pub users: Option<(u16, u16)>,
-    /// 今の場所に移ってからの分 (端末が移動を見ていなければ None)
+    /// 今の場所を最初に確認してからの分 (移動中や Web だけなら None)
     pub since_min: Option<u16>,
     /// 自分と同じインスタンスにいる
     pub with_me: bool,
