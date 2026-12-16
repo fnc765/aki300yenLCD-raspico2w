@@ -96,6 +96,11 @@ impl DeviceCode {
         }
     }
 
+    /// QR を表示してよい残り秒数。429 待機中も有効期限を優先する。
+    pub fn remaining_secs(&self, elapsed: u32) -> u32 {
+        self.lifetime_secs().saturating_sub(elapsed)
+    }
+
     /// 有効期限 (秒)。0 は仕様の例の 300 秒
     pub fn lifetime_secs(&self) -> u32 {
         match self.expires_in {

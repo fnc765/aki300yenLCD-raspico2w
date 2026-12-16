@@ -487,3 +487,23 @@ fn design_previews() {
     design::draw(&mut Frame(&mut data), Design::Tiles, &syncing, &[], 0);
     save_ppm("design_empty_syncing", &data);
 }
+
+#[test]
+fn qr_expires_even_during_rate_limit() {
+    let code = DeviceCode { expires_in: 30, ..Default::default() };
+    assert_eq!(code.remaining_secs(29), 1);
+    assert_eq!(code.remaining_secs(30), 0);
+    assert_eq!(code.remaining_secs(900), 0);
+    assert_eq!(DeviceCode::default().remaining_secs(300), 0);
+}
+
+#[test]
+fn expired_qr_is_replaced_by_a_message() {
+    let mut data = new_frame();
+    screen::draw_login(&mut Frame(&mut data), &sample_code(), 1, "承認を待ってる…");
+    screen::draw_message(&mut Frame(&mut data), "VRChat フレンド", &["QR コードを取得中…"], screen::CYAN);
+    let mut clean = new_frame();
+    screen::draw_message(&mut Frame(&mut clean), "VRChat フレンド", &["QR コードを取得中…"], screen::CYAN);
+    assert_eq!(data, clean);
+    save_ppm("renew", &data);
+}

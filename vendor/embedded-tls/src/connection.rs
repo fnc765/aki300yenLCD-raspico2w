@@ -132,6 +132,7 @@ pub struct Handshake<CipherSuite>
 where
     CipherSuite: TlsCipherSuite,
 {
+    signature_verified: bool,
     traffic_hash: Option<CipherSuite::Hash>,
     secret: Option<EphemeralSecret>,
     certificate_request: Option<CertificateRequest>,
@@ -143,6 +144,7 @@ where
 {
     pub fn new() -> Handshake<CipherSuite> {
         Handshake {
+            signature_verified: false,
             traffic_hash: None,
             secret: None,
             certificate_request: None,
@@ -465,6 +467,7 @@ where
                     ServerHandshake::CertificateVerify(verify) => {
                         if let Ok(verifier) = crypto_provider.verifier() {
                             verifier.verify_signature(verify)?;
+                            handshake.signature_verified = true;
                             debug!("Signature verified!");
                         } else {
                             debug!("Signature verification skipped due to no verifier!");
@@ -474,6 +477,10 @@ where
                         handshake.certificate_request.replace(request.try_into()?);
                     }
                     ServerHandshake::Finished(finished) => {
+                        // A certificate-authenticated session must prove key possession.
+                        if config.ca.is_some() && !handshake.signature_verified {
+                            return Err(TlsError::InvalidSignature);
+                        }
                         if !key_schedule.verify_server_finished(&finished)? {
                             warn!("Server signature verification failed");
                             return Err(TlsError::InvalidSignature);

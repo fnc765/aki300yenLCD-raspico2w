@@ -89,7 +89,38 @@ picotool load -f -v -x target/thumbv8m.main-none-eabihf/release/vrc_friends
 - WATCHDOG の SCRATCH1 を両方が使う (ticker は連続異常終了の回数、`vrc_friends` は再起動が続いた回数)。
   切り替えた直後に ticker の回数が 0 に戻ることがある。
 
+## TLS と鍵の更新
+
+`vrc_friends` と `vrc_probe` は、API と pipeline に共通の P-256 公開鍵
+(`src/vrc/vrchat.p256`、非圧縮 SEC1 形式 65 バイト) で TLS 1.3 の CertificateVerify 署名を検証する。
+この方式は時計や CA 一覧を使わず、証明書の有効期間も判定しない。サーバー鍵の変更時は接続が失敗する。
+API 以外の画像 CDN への匿名 GET は鍵の固定対象外で、Cookie を送らない。
+
+鍵の更新時は、信頼できる PC で両ホストについて以下を実行する。証明書とホスト名の検証に成功し、
+両方とも prime256v1 で、取り出した鍵が同じと確認してから鍵ファイルを置き換え、再ビルドする。
+
+```bash
+set -eo pipefail
+for h in api.vrchat.cloud pipeline.vrchat.cloud; do
+    openssl s_client -connect "$h:443" -servername "$h" -verify_hostname "$h" -verify_return_error </dev/null |
+        openssl x509 -pubkey -noout > "$h.pub"
+    openssl pkey -pubin -in "$h.pub" -text -noout | grep 'ASN1 OID: prime256v1'
+    openssl pkey -pubin -in "$h.pub" -outform DER | tail -c 65 > "$h.p256"
+done
+cmp api.vrchat.cloud.p256 pipeline.vrchat.cloud.p256
+```
+
+`vendor/embedded-tls` は crates.io の 0.18.0。変更は `src/pki.rs` の固定鍵処理と
+`src/connection.rs` の署名確認に限る。reqwless 0.14 の Certificate.ca に非圧縮公開鍵を渡す。
+ライブラリ更新時はこの差分と、正しい鍵で接続でき、別の鍵なら失敗することを確かめる。
+
 ## 実機での確かめ方
+
+USB reset interface の vendor IN (0xc1, request 0x53, index 0, 4 bytes) から進捗だけを読める。
+先頭バイトは 1=SD、2=Wi-Fi、3=コード取得または待機、4=QR、5=認証確認、6=一覧取得中、
+7=表示済み、8=表示済みかつ pipeline 接続、9=エラー。続く 2 バイトはリトルエンディアンで
+QR の残り秒数、表示中のオンライン件数、またはエラー分類 (1=TLS、2=DNS、3=その他) を示す。
+
 
 ログは defmt の RTT (デバッグプローブが要る)。UART に流す口はまだ無い。
 

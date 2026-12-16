@@ -178,3 +178,6 @@ path = "src/bin/ota_selftest_min.rs"
 [[bin]]
 name = "ticker"
 path = "src/bin/ticker.rs"
+
+[patch.crates-io]
+embedded-tls = { path = "vendor/embedded-tls" }
