@@ -105,6 +105,12 @@ fn token_record_round_trip_and_rejects_damage() {
     let rec = TokenRecord { token: "authcookie_0123-abcd".try_into().unwrap(), name: "ちょこ".try_into().unwrap() };
     let page = rec.encode();
     assert_eq!(TokenRecord::decode(&page), Some(rec.clone()));
+    assert_eq!(TokenRecord::decode(&page[..TOKEN_RECORD_LEN - 1]), None);
+    let mut forged = page;
+    forged[8] = b'\r';
+    let crc = crc32(&forged[..252]);
+    forged[252..].copy_from_slice(&crc.to_le_bytes());
+    assert_eq!(TokenRecord::decode(&forged), None);
     let mut bad = page;
     bad[10] ^= 1;
     assert_eq!(TokenRecord::decode(&bad), None);

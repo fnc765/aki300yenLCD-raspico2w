@@ -3,7 +3,7 @@
 //! `vrc_probe` (1 回だけ取る試作) を常時表示にしたもの:
 //!
 //! 1. SD の `WIFI.TXT` で Wi-Fi に接続 (wifi_status / vrc_probe と同じ)
-//! 2. フラッシュ (data 区画の最後のセクタ) にログインがあれば使う。無ければ QR ログイン
+//! 2. フラッシュ (data 区画が無ければ SD) にログインがあれば使う。無ければ QR ログイン
 //!    (`POST /auth/device/code` → スマホで承認) をして保存する。`GET /auth/user` が 401 なら消して QR に戻る
 //! 3. REST でお気に入り (`/favorites?type=friend`) とオンラインのフレンド (`/auth/user/friends`) を読む。
 //!    30 分ごと (と、pipeline が 1 分以上切れたあと) に読み直す
@@ -49,7 +49,7 @@ use heapless::{String, Vec};
 use pico2w_300yen_lcd::lcd::display::{Display, DisplayPins, FrameIrqHandler};
 use pico2w_300yen_lcd::noinline::noinline;
 use pico2w_300yen_lcd::ota::slot::OtaFlash;
-use pico2w_300yen_lcd::sdcard::init_sd;
+use pico2w_300yen_lcd::sdcard::{self, SdVolumeManager, init_sd};
 use pico2w_300yen_lcd::usb_reset::{PROGRESS, LogClass, build_logged_usb_device};
 
 static LOGGER: embassy_usb_logger::UsbLogger<1024, embassy_usb_logger::DummyHandler> = embassy_usb_logger::UsbLogger::new();
@@ -94,7 +94,7 @@ use pico2w_300yen_lcd::vrc::json_scan::{Event, Scanner};
 use pico2w_300yen_lcd::vrc::pipeline::{self, EventKind, FriendEvent};
 use pico2w_300yen_lcd::vrc::png::PngIcon;
 use pico2w_300yen_lcd::vrc::screen::{CYAN, Frame, RED, YELLOW, draw_login, draw_message};
-use pico2w_300yen_lcd::vrc::store::{ICON_SIZE, ICON_SLOT_LEN, TokenRecord};
+use pico2w_300yen_lcd::vrc::store::{ICON_SIZE, ICON_SLOT_LEN, TOKEN_RECORD_LEN, TokenRecord};
 use pico2w_300yen_lcd::vrc::ws::{self, Decoder, HandshakeError};
 use pico2w_300yen_lcd::wifi::{self, Cyw43Pins, ascii_label, read_credentials};
 use reqwless::client::{HttpClient, TlsConfig, TlsVerify};
@@ -1028,7 +1028,7 @@ async fn main(spawner: Spawner) {
         icons.borrow_mut().scan(area);
         defmt::info!("data area {:?}, icons cached {}/{}", area, icons.borrow().cached(), icons.borrow().slots());
     } else {
-        defmt::warn!("no data partition: login and icons are not kept");
+        defmt::warn!("no data partition: login on SD, image cache disabled");
     }
 
     trace!("image cache slots={} cached={}", icons.borrow().slots(), icons.borrow().cached());
@@ -1076,8 +1076,11 @@ async fn main(spawner: Spawner) {
     let tcp_state = TCP_STATE.init(TcpState::new());
     let mut net = Net::new(stack, tcp_state);
     let mut last = Instant::now() - CALL_GAP;
-    // RAM の中だけのログイン (data 区画が無いとき)
-    let mut ram_token: Option<TokenRecord> = None;
+    // 一度だけ読み込む。再接続や一時的な通信エラーでは保存し直さない。
+    let mut login = match &area {
+        Some(a) => flash_store::load_token(a),
+        None => load_sd_login(&sd),
+    };
 
     loop {
         progress(2, 0);
@@ -1130,25 +1133,20 @@ async fn main(spawner: Spawner) {
         progress(3, 0);
         // --- ログイン (保存したもの、無ければ QR) ---
         trace!("wifi ready");
-        let saved = match &area {
-            Some(a) => flash_store::load_token(a),
-            None => ram_token.clone(),
-        };
-        trace!("saved login={}", saved.is_some());
-        let record = match saved {
+        trace!("saved login={}", login.is_some());
+        let record = match &login {
             Some(r) => r,
             None => match noinline(qr_login(&mut display, &net, rest, &mut last)).await {
                 Ok(r) => {
-                    match &area {
-                        Some(a) => {
-                            if let Err(e) = flash_store::save_token(&mut flash, a, &r) {
-                                trace!("login save failed");
-                                defmt::warn!("save token: {}", e);
-                            }
-                        }
-                        None => ram_token = Some(r.clone()),
+                    let result = match &area {
+                        Some(a) => flash_store::save_token(&mut flash, a, &r),
+                        None => save_sd_login(&sd, &r),
+                    };
+                    match result {
+                        Ok(()) => trace!("login saved to {}", if area.is_some() { "flash" } else { "SD" }),
+                        Err(e) => trace!("login save failed: {}", e),
                     }
-                    r
+                    login.insert(r)
                 }
                 Err(message) => {
                     show_error(&mut display, &message).await;
@@ -1157,7 +1155,7 @@ async fn main(spawner: Spawner) {
             },
         };
         let Some(cookie) = api::cookie_header(&record.token) else {
-            forget(&mut flash, &area, &mut ram_token);
+            forget(&mut flash, &area, &sd, &mut login);
             continue;
         };
 
@@ -1180,7 +1178,7 @@ async fn main(spawner: Spawner) {
             Ok(Reply { status: 429, .. }) => continue,
             Ok(Reply { status: 401, .. }) => {
                 defmt::info!("saved login is no longer valid");
-                forget(&mut flash, &area, &mut ram_token);
+                forget(&mut flash, &area, &sd, &mut login);
                 draw_message(&mut frame(&mut display), "ログインが切れてた", &["もう一度 QR でログインしてね"], YELLOW);
                 display.present().await;
                 Timer::after_secs(3).await;
@@ -1243,7 +1241,7 @@ async fn main(spawner: Spawner) {
                 draw_message(&mut frame(&mut display), "ログアウトしてる…", &["このログインを無効にして、保存を消すね"], YELLOW);
                 display.present().await;
                 let _ = call_api(&mut last, &net, rest, Method::PUT, "/logout", Some(b""), Some(&cookie), |_| {}).await;
-                forget(&mut flash, &area, &mut ram_token);
+                forget(&mut flash, &area, &sd, &mut login);
             }
         }
     }
@@ -1294,12 +1292,48 @@ enum End {
     Logout,
 }
 
-fn forget(flash: &mut OtaFlash, area: &Option<DataArea>, ram: &mut Option<TokenRecord>) {
-    *ram = None;
-    if let Some(a) = area
-        && let Err(e) = flash_store::erase_token(flash, a)
-    {
-        defmt::warn!("erase token: {}", e);
+const LOGIN_FILE: &str = "VRCAUTH.BIN";
+
+fn save_file(sd: &SdVolumeManager, name: &str, buf: &[u8]) -> Result<(), &'static str> {
+    use embedded_sdmmc::{Mode, VolumeIdx};
+    sdcard::with_deadline(12000, || {
+        let volume = sd.open_volume(VolumeIdx(0)).map_err(|_| "SD volume")?;
+        let root = volume.open_root_dir().map_err(|_| "SD root")?;
+        let file = root
+            .open_file_in_dir(name, Mode::ReadWriteCreateOrTruncate)
+            .map_err(|_| "SD create")?;
+        file.write(buf).map_err(|_| "SD write")?;
+        file.flush().map_err(|_| "SD flush")?;
+        file.close().map_err(|_| "SD close")
+    })
+}
+
+fn load_sd_login(sd: &SdVolumeManager) -> Option<TokenRecord> {
+    let mut page = [0; TOKEN_RECORD_LEN];
+    let n = sdcard::with_deadline(8000, || sdcard::read_root_file(sd, LOGIN_FILE, &mut page)).ok()?;
+    TokenRecord::decode(&page[..n])
+}
+
+fn save_sd_login(sd: &SdVolumeManager, record: &TokenRecord) -> Result<(), &'static str> {
+    save_file(sd, LOGIN_FILE, &record.encode())?;
+    if load_sd_login(sd).as_ref() != Some(record) {
+        return Err("SD login readback");
+    }
+    Ok(())
+}
+
+fn forget(flash: &mut OtaFlash, area: &Option<DataArea>, sd: &SdVolumeManager, login: &mut Option<TokenRecord>) {
+    *login = None;
+    let result = match area {
+        Some(a) => flash_store::erase_token(flash, a),
+        None => sdcard::with_deadline(8000, || {
+            let volume = sd.open_volume(embedded_sdmmc::VolumeIdx(0)).map_err(|_| "SD volume")?;
+            let root = volume.open_root_dir().map_err(|_| "SD root")?;
+            root.delete_entry_in_dir(LOGIN_FILE).map_err(|_| "SD login delete")
+        }),
+    };
+    if let Err(e) = result {
+        trace!("login erase failed: {}", e);
     }
 }
 

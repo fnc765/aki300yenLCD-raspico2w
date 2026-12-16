@@ -32,19 +32,6 @@ fn read(sd: &SdVolumeManager, buf: &mut [u8; LEN], now: u64) -> Option<Cache> {
     let n = sdcard::with_deadline(8000, || sdcard::read_root_file(sd, FILE, buf)).ok()?;
     Cache::load(&buf[..n], now).ok()
 }
-fn save(sd: &SdVolumeManager, buf: &[u8; LEN]) -> Result<(), &'static str> {
-    use embedded_sdmmc::{Mode, VolumeIdx};
-    sdcard::with_deadline(12000, || {
-        let volume = sd.open_volume(VolumeIdx(0)).map_err(|_| "SD volume")?;
-        let root = volume.open_root_dir().map_err(|_| "SD root")?;
-        let file = root
-            .open_file_in_dir(FILE, Mode::ReadWriteCreateOrTruncate)
-            .map_err(|_| "SD create")?;
-        file.write(buf).map_err(|_| "SD write")?;
-        file.flush().map_err(|_| "SD flush")?;
-        file.close().map_err(|_| "SD close")
-    })
-}
 async fn clock(stack: Stack<'_>) -> Option<sntp_net::Sync> {
     let mut b = sntp_net::SntpBuffers::new();
     for host in ["ntp.nict.jp", "pool.ntp.org", "time.cloudflare.com"] {
@@ -164,7 +151,7 @@ pub async fn prepare(
     }
     seal(buf);
     trace!("CA validated both hosts until={}", cache.expiry());
-    save(sd, buf)?;
+    save_file(sd, FILE, buf)?;
     if read(sd, buf, sync.now_unix() as u64) != Some(cache) {
         return Err("SD readback");
     }
