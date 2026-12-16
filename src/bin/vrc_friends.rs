@@ -398,12 +398,12 @@ struct Shared {
     /// 自分が今の居場所に移った時刻 ([`now_s`]。0 = 見ていない)
     my_moved_at: u32,
     /// 見出しに出す知らせ (先頭から順に)
-    notices: Vec<(UserId, NoticeKind), 4>,
+    notices: Vec<UserId, 4>,
+    /// 表示中の人と画像スロット。表示中は画像の入れ替えを止める。
+    popup: Option<(UserId, usize)>,
     /// 名前を取れなかった / 覚えきれなかったワールド (次の読み直しまで取りに行かない)
     worlds_failed: Vec<u32, { ONLINE_MAX + 1 }>,
     link: Link,
-    /// VRChat から最後にデータを受け取った UNIX 時刻 (0 = まだ)。見出しに小さく出す
-    synced_unix: u32,
     /// 自分が前回 VRChat にログインした UNIX 時刻 (`last_login`。0 = 分からない)
     my_last_login: u32,
     /// 最初の一覧を読み終えた
@@ -427,9 +427,9 @@ impl Shared {
             my_location: String::new(),
             my_moved_at: 0,
             notices: Vec::new(),
+            popup: None,
             worlds_failed: Vec::new(),
             link: Link::Syncing,
-            synced_unix: 0,
             my_last_login: 0,
             loaded: false,
             syncing: false,
@@ -447,9 +447,9 @@ impl Shared {
         self.favorites = Favorites::default();
         self.instances.clear();
         self.worlds_failed.clear();
-        self.synced_unix = 0;
         self.next_page = false;
         self.notices.clear();
+        self.popup = None;
         self.link = Link::Syncing;
         self.loaded = false;
         self.syncing = false;
@@ -523,12 +523,12 @@ impl Shared {
     }
 
     /// ログインなどを見出しに出す (溜まっていれば古いものを捨てる)
-    fn push_notice(&mut self, id: &UserId, kind: NoticeKind) {
-        self.notices.retain(|(u, _)| u != id);
+    fn push_notice(&mut self, id: &UserId) {
+        self.notices.retain(|u| u != id);
         if self.notices.is_full() {
             self.notices.remove(0);
         }
-        let _ = self.notices.push((id.clone(), kind));
+        let _ = self.notices.push(id.clone());
     }
 
     /// インスタンスの表から、だれもいなくなったものを外す
@@ -818,13 +818,6 @@ fn login_unix(v: Option<&str>) -> u32 {
 fn unix_now() -> Option<u32> {
     let base = UNIX_MINUS_UPTIME.load(Ordering::Relaxed);
     (base != 0).then(|| base.saturating_add(Instant::now().as_secs() as u32))
-}
-
-/// VRChat からデータを受け取った (見出しの「最後に受け取った時刻」を進める)
-fn mark_synced(s: &mut Shared) {
-    if let Some(t) = unix_now() {
-        s.synced_unix = t;
-    }
 }
 
 /// 今の日本時間。まだ分からなければ None
@@ -1619,7 +1612,6 @@ async fn pipeline_session(
     let handle = |frame: ws::Frame<'_>, pong: &mut Option<Vec<u8, 125>>, closed: &mut bool| match frame {
         ws::Frame::Message { text: true, payload } => {
             apply_pipeline(payload, shared);
-            mark_synced(&mut shared.borrow_mut());
         }
         ws::Frame::Message { .. } => {}
         ws::Frame::TooBig { len } => {
@@ -1722,7 +1714,7 @@ fn apply_pipeline(payload: &mut [u8], shared: &RefCell<Shared>) {
     merged.observe_location(pos.map(|i| &s.friends[i]), now);
     if kind == EventKind::Online {
         merged.online_at = now;
-        s.push_notice(&merged.id, NoticeKind::Online);
+        s.push_notice(&merged.id);
     }
     match pos {
         Some(i) => s.friends[i] = merged,
@@ -1763,7 +1755,14 @@ async fn rest_loop(
 ) -> End {
     let mut next_resync = Instant::now();
     loop {
-        if !shared.borrow().notices.is_empty() && shared.borrow().loaded {
+        {
+            let s = &mut *shared.borrow_mut();
+            if s.loaded && s.popup.is_none() && !s.notices.is_empty() {
+                let cache = icons.borrow();
+                s.popup = api::take_ready_notice(&mut s.notices, &s.friends, now_s(), |key| cache.index(key));
+            }
+        }
+        if shared.borrow().popup.is_some() {
             Timer::after_millis(100).await;
             continue;
         }
@@ -1781,7 +1780,6 @@ async fn rest_loop(
             match result {
                 Ok(()) => {
                     next_resync = Instant::now() + RESYNC_EVERY;
-                    mark_synced(&mut shared.borrow_mut());
                     icons.borrow_mut().clear_failed();
                     shared.borrow_mut().worlds_failed.clear();
                 }
@@ -1796,11 +1794,12 @@ async fn rest_loop(
             continue;
         }
 
-        // アイコン (画面に出る順に、キャッシュに無い人)
+        // アイコン (通知待ちを先に、残りは画面に出る順)
         let icon_job = {
             let s = shared.borrow();
             let c = icons.borrow();
-            s.friends.iter().find_map(|f| {
+            let pending = s.notices.iter().filter_map(|id| s.friends.iter().find(|f| &f.id == id));
+            pending.chain(s.friends.iter()).find_map(|f| {
                 let r = api::icon_request(&f.icon)?;
                 (c.index(&r.key).is_none() && !c.is_failed(&r.key)).then_some((r, f.icon.clone()))
             }).filter(|_| c.has_spare(|key| avatar_in_use(&s, key)))
@@ -2156,9 +2155,10 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
     let mut frames = 0u32;
     let mut next_frame = Instant::now();
     let mut showing_loading = false;
+    let mut last_beat = 0;
     // 最後に描いた時計の分 (変わったら描き直す)
     let mut drawn_minute: Option<(u8, u8)> = None;
-    loop {
+    'display: loop {
         if notice_since.is_some() {
             Timer::at(next_frame).await;
             next_frame = Instant::now() + ANIM_FRAME;
@@ -2169,7 +2169,8 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
             wait_unblocked(display).await;
             showing_loading = false;
         }
-        {
+        let beat = Instant::now().as_secs();
+        'paint: {
             let mut s = shared.borrow_mut();
             if !s.loaded {
                 if !showing_loading || s.dirty {
@@ -2179,12 +2180,13 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                     draw_message(&mut frame(display), TITLE, &[&line, "お気に入りのフレンドを読んでる…"], CYAN);
                     showing_loading = true;
                 } else {
-                    continue;
+                    continue 'display;
                 }
             } else {
                 showing_loading = false;
                 if s.syncing {
-                    continue; // 読み直しの間は前の画面のまま
+                    if beat == last_beat { continue 'display; }
+                    break 'paint; // 読み直し中も稼働表示だけ進める
                 }
                 let now = Instant::now();
                 // ログインの札: 1 人ずつ clean::POPUP_MS だけ、動かしながら出す (その間ページは送らない)
@@ -2192,24 +2194,16 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                 let mut notice_changed = false;
                 // ボタンを押せば札を閉じる
                 let dismissed = notice_since.is_some() && core::mem::take(&mut s.next_page);
-                // 通知待ちの間にゲームを終了した人の札は出さない。
-                while s.notices.first().is_some_and(|(id, _)| !s.friends.iter().any(|f| f.id == *id)) {
-                    s.notices.remove(0);
-                    notice_since = None;
-                    notice_changed = true;
-                    next_flip = now + PAGE_EVERY;
-                }
-                if notice_since.is_some_and(|t| dismissed || now >= t + popup) {
-                    if !s.notices.is_empty() {
-                        s.notices.remove(0);
-                    }
+                let left = s.popup.as_ref().is_some_and(|(id, _)| !s.friends.iter().any(|f| f.id == *id));
+                if left || notice_since.is_some_and(|t| dismissed || now >= t + popup) {
+                    s.popup = None;
                     trace!("popup frames={}", frames);
                     notice_since = None;
                     notice_changed = true;
                     next_flip = now + PAGE_EVERY;
                 }
-                if notice_since.is_none() && !s.notices.is_empty() {
-                    let Ok(mut work) = png.try_borrow_mut() else { continue };
+                if notice_since.is_none() && s.popup.is_some() {
+                    let Ok(mut work) = png.try_borrow_mut() else { continue 'display };
                     work.popup_buffer().fill(0);
                     frames = 0;
                     popup_drawn = false;
@@ -2222,7 +2216,8 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                 // The popup stays still for most of its lifetime. Avoid rereading the SD on every tick.
                 let stationary = notice_since.is_some_and(|t| clean::popup_stationary((now - t).as_millis() as u32));
                 if !(s.dirty || flip || tick || notice_changed || (notice_since.is_some() && !(stationary && popup_drawn))) {
-                    continue;
+                    if beat == last_beat { continue 'display; }
+                    break 'paint;
                 }
                 popup_drawn = stationary;
                 if flip {
@@ -2235,13 +2230,20 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                 s.dirty = false;
                 let notice = notice_since.and_then(|t| {
                     let ms = now.saturating_duration_since(t).as_millis().min(u64::from(u32::MAX)) as u32;
-                    s.notices.first().map(|(id, kind)| (id.clone(), *kind, ms))
+                    s.popup.as_ref().map(|(id, slot)| (id.clone(), *slot, ms))
                 });
                 let mut work = notice.as_ref().map(|_| png.borrow_mut());
                 let buffer = work.as_mut().map(|p| p.popup_buffer());
-                page = draw_friends(&mut frame(display), &s, &icons.borrow(), sd, page, notice.as_ref(), buffer);
-                if notice.is_some() {
+                let (drawn, shown) = draw_friends(&mut frame(display), &s, &icons.borrow(), sd, page, notice.as_ref(), buffer);
+                page = drawn;
+                if notice.is_some() && !shown {
+                    trace!("popup skipped: avatar read failed");
+                    s.popup = None;
+                    notice_since = None;
+                    s.dirty = true;
+                } else if shown {
                     if frames == 0 {
+                        trace!("popup avatar ready");
                         // Start the animation after the one-time SD reads.
                         notice_since = Some(Instant::now());
                         next_frame = Instant::now() + ANIM_FRAME;
@@ -2249,6 +2251,10 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                     frames += 1;
                 }
             }
+        }
+        if !showing_loading {
+            clean::heartbeat(&mut frame(display), beat);
+            last_beat = beat;
         }
         display.present().await;
         let s = shared.borrow();
@@ -2260,7 +2266,7 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
 
 /// 6 人ずつの画面 (案C) を描く。描いたページ (ページ数で丸めたもの) を返す
 #[inline(never)]
-fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, sd: &SdVolumeManager, page: usize, notice: Option<&(UserId, NoticeKind, u32)>, mut buffer: Option<&mut [u8; 32768]>) -> usize {
+fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, sd: &SdVolumeManager, page: usize, notice: Option<&(UserId, usize, u32)>, mut buffer: Option<&mut [u8; 32768]>) -> (usize, bool) {
     let now = now_s();
     let minutes = |t: u32| (t != 0).then(|| (now.saturating_sub(t) / 60).min(u32::from(u16::MAX)) as u16);
     let my_instance = s.my_instance();
@@ -2295,7 +2301,7 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, sd: &SdVolumeM
     };
     let head = Head {
         clock: clock_now(),
-        synced: (s.synced_unix != 0).then(|| Clock::from_unix_jst(u64::from(s.synced_unix))),
+        synced: None,
         last_login_min: unix_now().filter(|_| s.my_last_login != 0).map(|t| t.saturating_sub(s.my_last_login) / 60),
         online: s.friends.len(),
         favorites: s.favorites.ids.len(),
@@ -2323,13 +2329,14 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, sd: &SdVolumeM
             };
             clean::draw_offline_cell(f, i, &card);
         }
-        return 0;
+        return (0, false);
     }
     let index = |url: &str| api::icon_request(url).and_then(|r| icons.index(&r.key));
     let mut avatars = 0;
     let mut thumbs = 0;
     let moving = notice.is_some_and(|(_, _, ms)| !clean::popup_stationary(*ms));
-    let mut draw = |i: usize, popup: Option<(&NoticeKind, u32)>| {
+    let mut shown = false;
+    let mut draw = |i: usize, popup: Option<(usize, u32)>| {
         let fr = &s.friends[i];
         let mut card = cards[i];
         let tile = if popup.is_some() { clean::GRID6_PER_PAGE } else { i % clean::GRID6_PER_PAGE };
@@ -2340,7 +2347,7 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, sd: &SdVolumeM
                 }).is_some()
             } else { icons.load(sd, idx, out).is_some() }
         };
-        if let Some(idx) = index(&fr.icon)
+        if let Some(idx) = popup.map(|(slot, _)| slot).or_else(|| index(&fr.icon))
             && load(idx, false, &mut avatar)
         {
             card.icon = Some(IconRef { size: ICON_SIZE as u16, px: &avatar });
@@ -2352,8 +2359,11 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, sd: &SdVolumeM
             card.world_icon = Some(IconRef { size: ICON_SIZE as u16, px: &background });
             thumbs += 1;
         }
-        if let Some((kind, ms)) = popup {
-            clean::draw_login_popup(f, &card, *kind, ms);
+        if let Some((_, ms)) = popup {
+            if card.icon.is_some() {
+                clean::draw_login_popup(f, &card, NoticeKind::Online, ms);
+                shown = true;
+            }
         } else {
             clean::draw_grid6_cell(f, i % clean::GRID6_PER_PAGE, &card, true, moving);
         }
@@ -2362,15 +2372,15 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, sd: &SdVolumeM
     for i in first..cards.len().min(first + clean::GRID6_PER_PAGE) {
         draw(i, None);
     }
-    if let Some((id, kind, ms)) = notice
+    if let Some((id, slot, ms)) = notice
         && let Some(i) = s.friends.iter().position(|fr| fr.id == *id)
     {
-        draw(i, Some((kind, *ms)));
+        draw(i, Some((*slot, *ms)));
     } else {
         let timed = cards.iter().skip(first).take(clean::GRID6_PER_PAGE).filter(|c| c.since_min.is_some()).count();
         trace!("draw page={} avatars={} backgrounds={} timers={}", page + 1, avatars, thumbs, timed);
     }
-    page
+    (page, shown)
 }
 
 // ============================================================

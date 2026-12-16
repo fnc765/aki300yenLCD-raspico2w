@@ -707,3 +707,28 @@ fn pipeline_only_keeps_people_still_in_game() {
     let (k, ev) = event_of(r#"{"type":"friend-online","content":"{\"userId\":\"usr_a\",\"platform\":\"android\",\"location\":\"private\"}"}"#);
     assert!(ev.merged(k, None).in_game);
 }
+
+#[test]
+fn login_notice_waits_for_avatar_without_blocking_cached_friends() {
+    let friend = |id: &str, icon: &str| OnlineFriend {
+        id: id.try_into().unwrap(), icon: icon.try_into().unwrap(), online_at: 10, in_game: true, ..Default::default()
+    };
+    let mut friends = [
+        friend("usr_a", ""),
+        friend("usr_b", "https://api.vrchat.cloud/api/1/file/file_b/2/file"),
+    ];
+    let mut queue = heapless::Vec::new();
+    for f in &friends { queue.push(f.id.clone()).unwrap(); }
+    assert_eq!(take_ready_notice(&mut queue, &friends, 11, |_| None), None);
+    assert_eq!(queue.len(), 2);
+    assert_eq!(take_ready_notice(&mut queue, &friends, 12, |_| Some(3)), Some((friends[1].id.clone(), 3)));
+    friends[0].icon = "https://api.vrchat.cloud/api/1/file/file_a/1/file".try_into().unwrap();
+    assert_eq!(take_ready_notice(&mut queue, &friends, 13, |_| None), None);
+    assert_eq!(take_ready_notice(&mut queue, &friends, 14, |_| Some(0)), Some((friends[0].id.clone(), 0)));
+    assert!(queue.is_empty());
+    for f in &friends { queue.push(f.id.clone()).unwrap(); }
+    assert_eq!(take_ready_notice(&mut queue, &friends[..1], 15, |_| None), None);
+    assert_eq!(queue.len(), 1);
+    assert_eq!(take_ready_notice(&mut queue, &friends, 70, |_| Some(2)), None);
+    assert!(queue.is_empty());
+}

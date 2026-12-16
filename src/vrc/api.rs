@@ -749,6 +749,21 @@ fn trim_to<const N: usize>(s: &str) -> &str {
     &s[..end]
 }
 
+/// アイコンが用意できた人から通知。画像未取得の人が後続の通知を止めないようにする。
+pub fn take_ready_notice(
+    pending: &mut Vec<UserId, 4>, friends: &[OnlineFriend], now: u32,
+    lookup: impl Fn(&str) -> Option<usize>,
+) -> Option<(UserId, usize)> {
+    pending.retain(|id| friends.iter().any(|f| f.id == *id && now.saturating_sub(f.online_at) < 60));
+    for (i, id) in pending.iter().enumerate() {
+        let friend = friends.iter().find(|f| f.id == *id)?;
+        if let Some(slot) = icon_request(&friend.icon).and_then(|r| lookup(&r.key)) {
+            return Some((pending.remove(i), slot));
+        }
+    }
+    None
+}
+
 /// 一覧の並べ方: ゲーム内 → join me → 緑 → ask me → busy、同じなら名前順
 pub fn sort_online(list: &mut [OnlineFriend]) {
     fn rank(f: &OnlineFriend) -> (u8, u8) {

@@ -1044,3 +1044,23 @@ fn recent_and_solo_badges_are_independent() {
     clean::draw_login_popup(&mut Frame(&mut data), &cards[0], NoticeKind::Online, 800);
     save_ppm("solo_popup", &data);
 }
+
+#[test]
+fn heartbeat_changes_only_the_right_edge_and_preserves_the_grid() {
+    let samples = next_samples();
+    let cards = next_cards(&samples);
+    for (link, label) in [(Link::Live, "live"), (Link::Syncing, "wait"), (Link::Offline, "off")] {
+        let mut data = new_frame();
+        let head = Head { link, ..next_head() };
+        clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &head, &cards[..6], 0);
+        let start = data.clone();
+        for second in 1..=3 {
+            clean::heartbeat(&mut Frame(&mut data), second);
+            assert_eq!(data == start, second == 3);
+            for (i, (&p, &q)) in data.iter().zip(&start).enumerate() {
+                if p != q { assert!(i / (WIDTH as usize) < 16 && i % WIDTH as usize >= WIDTH as usize - 14); }
+            }
+            save_ppm(&format!("pulse_{label}_{second}"), &data);
+        }
+    }
+}

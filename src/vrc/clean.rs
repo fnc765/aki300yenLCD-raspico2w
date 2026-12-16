@@ -54,27 +54,22 @@ fn with_me_bar(f: &mut Frame<'_>, x: i32, y: i32, h: i32) {
 }
 
 // ============================================================
-// 見出し: 左に時計と自分の居場所、右にゲームと Web の人数、ページ、接続の点
+// 見出し: 時計、ページ、ゲーム中の人数、接続状態、稼働印
 // ============================================================
 
 fn head(f: &mut Frame<'_>, h: &Head<'_>, cards: &[Card<'_>], page: usize, pages: usize) {
     f.fill(0, 0, WIDTH, HEAD_H, PANEL);
     f.fill(0, HEAD_H, WIDTH, 1, RULE);
 
-    // 右端から: 接続の点、最後に受け取った時刻、ゲームの中のフレンドの数、ページの点
-    let link = match h.link {
-        Link::Live => LIVE,
-        Link::Syncing => WAIT,
-        Link::Offline => status_color(crate::vrc::api::UserStatus::Busy),
+    let (label, color) = match h.link {
+        Link::Live => ("LIVE", LIVE),
+        Link::Syncing => ("WAIT", WAIT),
+        Link::Offline => ("OFF", status_color(crate::vrc::api::UserStatus::Busy)),
     };
-    dot(f, WIDTH - 7, 8, 3, link);
+    heartbeat(f, 0);
+    small_right(f, label, WIDTH - 17, 4, color);
+    let mut right = WIDTH - 54;
     let mut s: String<32> = String::new();
-    let mut right = WIDTH - 14;
-    if let Some(c) = h.synced {
-        let _ = write!(s, "{}:{:02}", c.hour, c.minute);
-        right = small_right(f, &s, right, 4, DIMTEXT) - 3;
-        right -= icon(f, &SYNC_ICON, right - 9, 3, DIMTEXT) + 8;
-    }
     let in_game = cards.iter().filter(|c| c.in_game).count();
     s.clear();
     let _ = write!(s, "{in_game}");
@@ -138,18 +133,15 @@ static PERSON_ICON: [&str; 10] = [
     "######....",
 ];
 
-/// 回る矢印 (最後に受け取った時刻)
-static SYNC_ICON: [&str; 9] = [
-    "..####.#.",
-    ".#....##.",
-    "#....###.",
-    "#........",
-    "#.......#",
-    "........#",
-    ".###....#",
-    ".##....#.",
-    ".#.####..",
-];
+/// 表示ループの稼働印。右端だけを描き直し、画像の再読み込みや通信はしない。
+pub fn heartbeat(f: &mut Frame<'_>, seconds: u64) {
+    f.fill(WIDTH - 14, 0, 14, HEAD_H, PANEL);
+    for i in 0..3 {
+        let active = i == (seconds % 3) as i32;
+        let h = if active { 9 } else { 3 };
+        f.fill(WIDTH - 13 + i * 4, 8 - h / 2, 2, h, if active { TEXT } else { DIMTEXT });
+    }
+}
 
 /// 絵を描く。戻り値は幅
 fn icon(f: &mut Frame<'_>, rows: &Icon, x: i32, y: i32, c: u16) -> i32 {
