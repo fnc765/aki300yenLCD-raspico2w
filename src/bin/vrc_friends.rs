@@ -1699,14 +1699,16 @@ fn apply_pipeline(payload: &mut [u8], shared: &RefCell<Shared>) {
         }
         _ => {}
     }
-    if ev.location.is_some() {
-        s.note_instance(&ev.location_raw);
-    }
     match pos {
         Some(i) => s.friends[i] = merged,
         None => {
             let _ = s.friends.push(merged);
         }
+    }
+    // 表が埋まっていたら使われていない行を消してから入れるので、この人の居場所を先に新しくしておく
+    // (前の居場所の行が消せるように)
+    if ev.location.is_some() {
+        s.note_instance(&ev.location_raw);
     }
     api::sort_online(&mut s.friends);
     s.dirty = true;
