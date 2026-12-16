@@ -1013,3 +1013,34 @@ fn world_labels_leave_room_for_counts_and_timers() {
         assert!(changed);
     }
 }
+
+#[test]
+fn recent_and_solo_badges_are_independent() {
+    let samples = next_samples();
+    let mut cards = next_cards(&samples);
+    let pictures = fake_world(40, 2);
+    let cases = [
+        (Some(0), Some((1, 32)), true, true),
+        (Some(5), Some((2, 32)), true, false),
+        (Some(6), Some((1, 0)), false, true),
+        (Some(65), Some((1, 16)), false, true),
+        (Some(3), None, true, false),
+        (None, None, false, false),
+    ];
+    for (i, &(minutes, users, _, _)) in cases.iter().enumerate() {
+        cards[i].since_min = minutes;
+        cards[i].users = users;
+        if i < 3 { cards[i].world_icon = Some(IconRef { size: 40, px: &pictures }); }
+    }
+    let mut data = new_frame();
+    clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &next_head(), &cards[..6], 0);
+    for (i, &(_, _, recent, solo)) in cases.iter().enumerate() {
+        let x = (i % 3) * 134 + 129;
+        let y = (i / 3) * 40 + 17;
+        assert_eq!(data[(y + 4) * WIDTH as usize + x] == screen::rgb(63, 49, 12), recent);
+        assert_eq!(data[(y + 22) * WIDTH as usize + x] == screen::rgb(18, 60, 46), solo);
+    }
+    save_ppm("recent_solo", &data);
+    clean::draw_login_popup(&mut Frame(&mut data), &cards[0], NoticeKind::Online, 800);
+    save_ppm("solo_popup", &data);
+}

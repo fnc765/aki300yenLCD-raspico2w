@@ -15,7 +15,7 @@ use crate::vrc::design::{
     BG, Card, IconRef, blend, sample, DIMTEXT, LIVE, Link, PANEL, RULE, SUB, TEXT, WAIT, avatar, dot, fit, status_color, text_width,
 };
 use crate::vrc::layouts::{
-    Head, NEW, NoticeKind, WITH_ME, big_text, since_short, small_text, small_width, users_label,
+    Head, NEW, NoticeKind, WITH_ME, big_text, pill, since_short, small_text, small_width, users_label,
 };
 use crate::vrc::screen::{Frame, HEIGHT, WIDTH, rgb};
 
@@ -239,6 +239,16 @@ fn small_right(f: &mut Frame<'_>, s: &str, right: i32, y: i32, c: u16) -> i32 {
     x
 }
 
+const RECENT: u16 = rgb(63, 49, 12);
+const SOLO: u16 = rgb(18, 60, 46);
+
+/// 数字の右端を通常の人数と揃え、背景の絵にかかわらず読みやすくする。
+fn right_badge(f: &mut Frame<'_>, s: &str, right: i32, y: i32, bg: u16, fg: u16) -> i32 {
+    let left = right - small_width(s) - 3;
+    pill(f, s, left, y - 2, bg, fg);
+    left - 2
+}
+
 /// 名前 (ログインしたばかりなら黄色)
 fn name_text(f: &mut Frame<'_>, c: &Card<'_>, x: i32, y: i32, right: i32) {
     let n: String<64> = fit(c.name, right - x);
@@ -354,12 +364,19 @@ pub fn draw_grid6_cell(f: &mut Frame<'_>, i: usize, c: &Card<'_>, thumbs: bool, 
     let mut nr = right;
     if let Some(m) = c.since_min {
         let t = since_short(m);
-        nr = if pictured { small_right_shadow(f, &t, right, y + 6, SUB) } else { small_right(f, &t, right, y + 6, DIMTEXT) } - 4;
+        let (bg, fg) = if m <= 5 { (RECENT, BG) } else { (PANEL, TEXT) };
+        nr = right_badge(f, &t, right, y + 6, bg, fg);
     }
     let mut wr = right;
     if let Some(u) = c.users {
         let t = users_num(u);
-        wr = if pictured { small_right_shadow(f, &t, right, y + 24, TEXT) } else { small_right(f, &t, right, y + 24, SUB) } - 4;
+        wr = if u.0 == 1 {
+            right_badge(f, &t, right, y + 24, SOLO, BG)
+        } else if pictured {
+            small_right_shadow(f, &t, right, y + 24, TEXT) - 4
+        } else {
+            small_right(f, &t, right, y + 24, SUB) - 4
+        };
     }
     if pictured {
         let n: String<64> = fit(c.name, nr - tx);
@@ -664,7 +681,7 @@ pub fn draw_login_popup(f: &mut Frame<'_>, who: &Card<'_>, kind: NoticeKind, ms:
     if let Some(u) = who.users {
         let s = users_label(u);
         pr = right - text_width(&s);
-        f.text(&s, pr, by, right + 1, SUB);
+        f.text(&s, pr, by, right + 1, if u.0 == 1 { SOLO } else { SUB });
         pr -= 10;
     }
     let x = f.text(words, tx, by, pr, accent);
