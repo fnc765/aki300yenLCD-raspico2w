@@ -130,6 +130,13 @@ pub fn next_poll_secs(previous: u32, minimum: u32) -> u32 {
     previous.saturating_mul(2).clamp(10, 60).max(minimum)
 }
 
+/// Leave five seconds for the final HTTP round trip. If even the minimum
+/// interval will miss this window, stop offering the code.
+pub fn poll_delay(interval: u32, minimum: u32, remaining: u32) -> Option<u32> {
+    let available = remaining.saturating_sub(5);
+    (available >= minimum).then_some(interval.max(minimum).min(available))
+}
+
 /// Do not offer a QR code if approval cannot be checked before it expires.
 pub fn qr_usable(remaining: u32, blocked: u32) -> bool {
     remaining > blocked

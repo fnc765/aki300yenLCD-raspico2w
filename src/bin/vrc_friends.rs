@@ -1046,7 +1046,11 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
         trace!("QR issued ttl={}s interval={}s", code.lifetime_secs(), code.poll_secs());
         let started = Instant::now();
         let expires = started + Duration::from_secs(code.lifetime_secs().into());
-        interval = interval.max(code.poll_secs());
+        let mut minimum = code.poll_secs();
+        interval = interval.max(minimum);
+        if api::poll_delay(interval, minimum, code.lifetime_secs()).is_none() {
+            return Err(fail("コード発行", "確認間隔が有効期限を超えてる"));
+        }
         let mut note: String<64> = String::new();
         let _ = note.push_str("承認を待ってる…");
         let set = |note: &mut String<64>, text: &str| {
@@ -1054,12 +1058,16 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
             let _ = note.push_str(text);
         };
         'poll: loop {
-            let wake = Instant::now() + Duration::from_secs(interval.into());
-            trace!("next status in {}s", interval);
+            let remaining = code.remaining_secs(started.elapsed().as_secs() as u32);
+            let Some(delay) = api::poll_delay(interval, minimum, remaining) else {
+                break;
+            };
+            let wake = Instant::now() + Duration::from_secs(delay.into());
+            trace!("next status in {}s", delay);
             while Instant::now() < wake || blocked_secs() > 0 {
                 let remaining = code.remaining_secs(started.elapsed().as_secs() as u32);
                 let blocked = blocked_secs();
-                if !api::qr_usable(remaining, blocked) {
+                if !api::qr_usable(remaining.saturating_sub(5), blocked) {
                     trace!("QR expired or blocked beyond lifetime, remaining={}s blocked={}s", remaining, blocked);
                     break 'poll;
                 }
@@ -1068,7 +1076,7 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
                     let _ = write!(note, "429 あと {}:{:02}", blocked / 60, blocked % 60);
                 }
                 progress(4, remaining as u16);
-                draw_login(&mut frame(display), &code, remaining, &note);
+                draw_login(&mut frame(display), &code, remaining.saturating_sub(5), &note);
                 display.present().await;
                 Timer::after_secs(1).await;
             }
@@ -1076,9 +1084,13 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
             if Instant::now() >= expires {
                 break;
             }
+            if code.remaining_secs(started.elapsed().as_secs() as u32) <= 5 {
+                draw_message(&mut frame(display), TITLE, &["ログインを確かめてる…"], CYAN);
+                display.present().await;
+            }
             attempts += 1;
             trace!("status attempt={} age={}s", attempts, started.elapsed().as_secs());
-            interval = api::next_poll_secs(interval, code.poll_secs());
+            interval = api::next_poll_secs(interval, minimum);
             let request = call_api(last, net, bufs, Method::POST, "/auth/device/status", Some(body.as_bytes()), None, |e| status.on_event(e));
             let reply = match embassy_time::with_deadline(expires, request).await {
                 Err(_) => break,
@@ -1105,7 +1117,8 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
                 }
                 DeviceStatus::Pending => set(&mut note, "承認を待ってる…"),
                 DeviceStatus::SlowDown => {
-                    interval = interval.max(code.poll_secs().saturating_add(5));
+                    minimum = minimum.saturating_add(5);
+                    interval = interval.max(minimum);
                     note.clear();
                     let _ = write!(note, "間隔を{}秒にするね (slow_down)", interval);
                 }
