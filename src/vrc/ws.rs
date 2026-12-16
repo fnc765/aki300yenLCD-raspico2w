@@ -71,6 +71,17 @@ pub fn handshake_response(head: &[u8]) -> Result<usize, HandshakeError> {
     Ok(end + 4)
 }
 
+/// 応答の見出しの `Retry-After` (秒)。無い / 読めなければ None
+pub fn retry_after(head: &[u8]) -> Option<u32> {
+    let end = head.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let text = core::str::from_utf8(&head[..end]).ok()?;
+    text.lines()
+        .skip(1)
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("retry-after"))
+        .and_then(|(_, v)| v.trim().parse().ok())
+}
+
 pub const OP_CONTINUATION: u8 = 0x0;
 pub const OP_TEXT: u8 = 0x1;
 pub const OP_BINARY: u8 = 0x2;
