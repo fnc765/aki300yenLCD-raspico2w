@@ -5,7 +5,7 @@
 
 ## 動き
 
-1. SD の `WIFI.TXT` で Wi-Fi に接続 (`ticker` と同じ書き方)。
+1. SD の `WIFI.TXT` で Wi-Fi に接続 (`ticker` と同じ書き方)。時刻を合わせ、SD 上の証明書を検証する。
 2. data 区画の最後のセクタにログイン (認証クッキーと表示名) があれば使う。無ければ LCD に QR を出し、
    スマホで承認してもらって保存する (`/auth/device/code` → `/auth/device/status`)。
    `GET /auth/user` が 401 なら保存を消して QR に戻る。
@@ -54,7 +54,7 @@ data 区画を消すか、VRChat の Web でセッションを切ってくださ
 (`llvm-size -A` で確かめる)。
 
 スタック: 大きな future (各ループ、TLS を含む呼び出し) は `noinline` で包み、poll のフレームを重ねない。
-`scripts/stack-report.py` の最深経路は約 25 KB (空き 48 KB)。包む前は 57 KB で溢れ、実機は
+`scripts/stack-report.py` の最深経路はS12 版で約 38 KB (スタック領域 48 KB、静的推定)。包む前は 57 KB で溢れ、実機は
 「ログインを確かめてる…」のまま固まった。MSPLIM を設定し、panic / HardFault / スタック溢れは記録してリセットする。
 次の起動の最初の画面に「前回止まって再起動した」と理由を 5 秒出す。
 
@@ -95,12 +95,22 @@ picotool load -f -v -x target/thumbv8m.main-none-eabihf/release/vrc_friends
 
 ## TLS と鍵の更新
 
-`vrc_friends` と `vrc_probe` は、API と pipeline に共通の P-256 公開鍵
-(`src/vrc/vrchat.p256`、非圧縮 SEC1 形式 65 バイト) で TLS 1.3 の CertificateVerify 署名を検証する。
-この方式は時計や CA 一覧を使わず、証明書の有効期間も判定しない。サーバー鍵の変更時は接続が失敗する。
+本体に USERTrust ECC Certification Authority のルート証明書を組み込む
+(`vrc-trust/usertrust-ecc.der`、SHA-256 `4ff460d54b9c86dabfbcfc5712e0400d2bed3fbc4d4fbdaa86e06adcd2a9ad7a`)。
+SD のルートにある `VRCTLS.BIN` (12,296 バイト) には API と pipeline の証明書チェーンだけを保存する。
+SD の CRC は破損の検出用。起動時に SNTP で時刻を取得し、両ホストの署名チェーン、用途、DNS 名、有効期間を
+webpki で検証する。時刻源は未認証。失効情報 (OCSP / CRL) は取得しない。
+
+初回、期限切れ、破損時、または通常接続で署名が合わなかったときは、両ホストに TLS 接続して
+証明書と CertificateVerify 署名を確認する。HTTP 要求や Cookie 送信は行わない。新しい内容を SD に保存し、
+読み戻して検証後に再起動する。SD の読み書きには pipeline の TLS 受信バッファを再利用する。
+時刻取得や更新に失敗した場合はログイン前に止まり、60 秒後に再試行する。
+通常通信では各ホストの P-256 公開鍵で TLS 1.3 の CertificateVerify 署名を検証し、
+どちらかのチェーンが期限を迎えると再起動して更新する。CA の変更や未対応の鍵方式への移行には FW 更新が必要。
 API 以外の画像 CDN への匿名 GET は鍵の固定対象外で、Cookie を送らない。
 
-鍵の更新時は、信頼できる PC で両ホストについて以下を実行する。証明書とホスト名の検証に成功し、
+試作用の `vrc_probe` は引き続き `src/vrc/vrchat.p256` の固定鍵を使う。
+この鍵の更新時は、信頼できる PC で両ホストについて以下を実行する。証明書とホスト名の検証に成功し、
 両方とも prime256v1 で、取り出した鍵が同じと確認してから鍵ファイルを置き換え、再ビルドする。
 
 ```bash
@@ -115,7 +125,7 @@ cmp api.vrchat.cloud.p256 pipeline.vrchat.cloud.p256
 ```
 
 `vendor/embedded-tls` は crates.io の 0.18.0。変更は `src/pki.rs` の固定鍵処理と
-`src/connection.rs` の署名確認に限る。reqwless 0.14 の Certificate.ca に非圧縮公開鍵を渡す。
+`src/connection.rs` の署名確認、証明書の参照を検証側へ公開する変更。reqwless 0.14 の Certificate.ca に非圧縮公開鍵を渡す。
 ライブラリ更新時はこの差分と、正しい鍵で接続でき、別の鍵なら失敗することを確かめる。
 
 ## 実機での確かめ方

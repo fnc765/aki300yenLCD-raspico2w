@@ -14,6 +14,8 @@ pub struct CertificateRef<'a> {
 }
 
 impl<'a> CertificateRef<'a> {
+    /// Borrow server certificates in wire order for external TLS verifiers.
+    pub fn entries(&self) -> &[CertificateEntryRef<'a>] { &self.entries }
     pub fn with_context(request_context: &'a [u8]) -> Self {
         Self {
             raw_entries: &[],

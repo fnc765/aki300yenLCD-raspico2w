@@ -558,3 +558,22 @@ fn rate_log_discards_untrusted_response() {
     assert_eq!(limit_kind(b"Too many requests"), "rate-limit");
     assert_eq!(limit_kind(b"secret"), "unknown");
 }
+
+#[test]
+fn certificate_messages_fit_display() {
+    for (name, lines, color) in [
+        ("tls_check", &["TLS certificate check"][..], screen::CYAN),
+        ("tls_update", &["TLS certificate update"][..], screen::CYAN),
+        ("tls_error", &["TLS check failed", "expired certificate", "Retry in 60s"][..], screen::RED),
+    ] {
+        let mut data = new_frame();
+        screen::draw_message(&mut Frame(&mut data), "VRChat フレンド", lines, color);
+        for i in 0..lines.len() {
+            let start = (22 + 18 * i) * WIDTH as usize;
+            let line = &data[start..start + 16 * WIDTH as usize];
+            assert!(line.contains(&screen::WHITE));
+            assert!(line.chunks_exact(WIDTH as usize).all(|row| row[396..].iter().all(|&p| p == screen::BLACK)));
+        }
+        save_ppm(name, &data);
+    }
+}
