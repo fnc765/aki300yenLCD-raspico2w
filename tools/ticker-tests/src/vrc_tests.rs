@@ -507,3 +507,51 @@ fn expired_qr_is_replaced_by_a_message() {
     assert_eq!(data, clean);
     save_ppm("renew", &data);
 }
+
+#[test]
+fn long_retry_hides_qr_and_countdown_ticks() {
+    assert!(!qr_usable(294, 2838));
+    assert!(!qr_usable(60, 60));
+    assert!(qr_usable(61, 60));
+    assert!(!qr_usable(0, 0));
+    let mut data = new_frame();
+    screen::draw_login(&mut Frame(&mut data), &sample_code(), 294, "承認を待ってる…");
+    screen::draw_rate_limit(&mut Frame(&mut data), 2838);
+    let mut expected = new_frame();
+    screen::draw_message(&mut Frame(&mut expected), "VRChat の通信制限 (429)",
+        &["あと 47:18 で再開します", "そのままお待ちください"], screen::YELLOW);
+    assert_eq!(data, expected);
+    save_ppm("wait_4718", &data);
+    screen::draw_rate_limit(&mut Frame(&mut data), 2837);
+    assert_ne!(data, expected);
+    save_ppm("wait_4717", &data);
+    screen::draw_rate_limit(&mut Frame(&mut data), 59);
+    save_ppm("wait_0059", &data);
+}
+
+#[test]
+fn status_polling_does_not_burst_on_qr_renewal() {
+    let mut interval = 10;
+    let mut counts = vec![];
+    for _ in 0..12 {
+        let mut elapsed = 0;
+        let mut count = 0;
+        while elapsed + interval < 300 {
+            elapsed += interval;
+            count += 1;
+            interval = next_poll_secs(interval, 5);
+        }
+        counts.push(count);
+    }
+    assert_eq!(counts, [6, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4]);
+    assert_eq!(next_poll_secs(60, 90), 90);
+    assert_eq!(next_poll_secs(u32::MAX, 5), 60);
+}
+
+#[test]
+fn rate_log_discards_untrusted_response() {
+    assert_eq!(limit_kind(br#"{"message":"slow_down"}"#), "slow_down");
+    assert_eq!(limit_kind(b"<html>private</html>"), "html-or-cloudflare");
+    assert_eq!(limit_kind(b"Too many requests"), "rate-limit");
+    assert_eq!(limit_kind(b"secret"), "unknown");
+}
