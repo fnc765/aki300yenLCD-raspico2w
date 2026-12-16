@@ -11,8 +11,8 @@
 //! 5. アイコンは `/image/file_…/<版>/128` を取り、PNG を 40 px に縮めて data 区画にキャッシュする。
 //!    ワールド名は `/worlds/{id}` を少しずつ読む
 //! 6. 画面は 3×2 の 6 人ずつ (8 秒ごとにページを送る)。各枠の背景はその人がいるワールドの絵を暗くしたもの。
-//!    見出しに自分の居場所 (人数、移ってからの時間)、各枠に名前・ワールド・移ってからの時間・インスタンスの人数。
-//!    ログインした人は真ん中に大きな札を 6 秒出し (下から跳ねて出る)、しばらく名前を NEW の色にする
+//!    見出しに時計・前回ログイン・人数、各枠に名前・ワールド・移ってからの時間・インスタンスの人数。
+//!    ログインした人は真ん中に大きな札を 6 秒出し (上から降りてくる)、しばらく名前を NEW の色にする
 //! 7. インスタンスの人数は `/instances/{location}` を数分ごとに読む。自分の居場所は `GET /auth/user` と
 //!    pipeline の `user-location` から
 //!
@@ -90,7 +90,7 @@ use pico2w_300yen_lcd::vrc::clean::{self, CleanLayout};
 use pico2w_300yen_lcd::vrc::design::{Card, IconRef, Link};
 use pico2w_300yen_lcd::vrc::layouts::{Clock, Head, MePlace, NoticeKind};
 use pico2w_300yen_lcd::vrc::flash_store::{self, DataArea, IconCache};
-use pico2w_300yen_lcd::vrc::json_scan::{Event, Kind, Scanner};
+use pico2w_300yen_lcd::vrc::json_scan::{Event, Scanner};
 use pico2w_300yen_lcd::vrc::pipeline::{self, EventKind, FriendEvent};
 use pico2w_300yen_lcd::vrc::png::PngIcon;
 use pico2w_300yen_lcd::vrc::screen::{CYAN, Frame, RED, YELLOW, draw_login, draw_message};
@@ -240,7 +240,8 @@ const REDRAW_EVERY: Duration = Duration::from_secs(30);
 /// 画面の形 (3×2、背景にワールドの絵)
 const LAYOUT: CleanLayout = CleanLayout::Grid6Thumb;
 
-const HEAP_SIZE: usize = 8 * 1024;
+// TLS は P-256/P-384 の固定バッファを使い、RSA 検証を呼ばない。
+const HEAP_SIZE: usize = 1024;
 static mut HEAP_MEM: [MaybeUninit<u8>; HEAP_SIZE] = [MaybeUninit::uninit(); HEAP_SIZE];
 
 // ============================================================
@@ -306,12 +307,11 @@ impl<'a> Net<'a> {
 struct RestBufs {
     tls_rx: [u8; TLS_RX],
     tls_tx: [u8; TLS_TX],
+    // HTTP 応答を読み終えたら画像の書き込み作業にも使う。
     http_rx: [u8; 8192],
     chunk: [u8; 2048],
     url: String<URL_MAX>,
     location: String<URL_MAX>,
-    /// アイコンをフラッシュに書く作業用
-    slot: [u8; ICON_SLOT_LEN],
 }
 
 /// pipeline 用
@@ -400,7 +400,7 @@ struct Shared {
     /// 見出しに出す知らせ (先頭から順に)
     notices: Vec<(UserId, NoticeKind), 4>,
     /// 名前を取れなかった / 覚えきれなかったワールド (次の読み直しまで取りに行かない)
-    worlds_failed: Vec<u32, 32>,
+    worlds_failed: Vec<u32, { ONLINE_MAX + 1 }>,
     link: Link,
     /// VRChat から最後にデータを受け取った UNIX 時刻 (0 = まだ)。見出しに小さく出す
     synced_unix: u32,
@@ -443,6 +443,12 @@ impl Shared {
         self.me.clear();
         let _ = self.me.push_str(me);
         self.friends.clear();
+        self.offline.clear();
+        self.favorites = Favorites::default();
+        self.instances.clear();
+        self.worlds_failed.clear();
+        self.synced_unix = 0;
+        self.next_page = false;
         self.notices.clear();
         self.link = Link::Syncing;
         self.loaded = false;
@@ -665,6 +671,7 @@ async fn call(
         Some("/logout") => "logout",
         Some(p) if p.starts_with("/favorites?") => "favorites",
         Some(p) if p.starts_with("/auth/user/friends?") => "friends",
+        Some(p) if p.starts_with("/instances/") => "instance",
         Some(p) if p.starts_with("/worlds/") => "world",
         _ => "image",
     };
@@ -685,7 +692,7 @@ async fn call(
                 {
                     trace!("#{} {}={}", id, name, n);
                 }
-                if name.eq_ignore_ascii_case("date") {
+                if pinned && name.eq_ignore_ascii_case("date") {
                     if let Some(unix) = api::http_date_unix(text) {
                         set_clock(unix);
                     }
@@ -1024,6 +1031,7 @@ async fn main(spawner: Spawner) {
         defmt::warn!("no data partition: login and icons are not kept");
     }
 
+    trace!("image cache slots={} cached={}", icons.borrow().slots(), icons.borrow().cached());
     progress(1, 0);
     let (creds, sd) = match credentials {
         Ok(c) => c,
@@ -1053,7 +1061,6 @@ async fn main(spawner: Spawner) {
         chunk: [0; 2048],
         url: String::new(),
         location: String::new(),
-        slot: [0; ICON_SLOT_LEN],
     });
     let wsb = WS_BUFS.init_with(|| WsBufs {
         tls_rx: [0; TLS_RX],
@@ -1773,16 +1780,16 @@ async fn rest_loop(
             s.friends.iter().find_map(|f| {
                 let r = api::icon_request(&f.icon)?;
                 (c.find(&r.key).is_none() && !c.is_failed(&r.key)).then_some((r, f.icon.clone()))
-            })
+            }).filter(|_| c.has_spare(|key| avatar_in_use(&s, key)))
         };
         if let Some((request, url)) = icon_job {
             match noinline(fetch_icon(net, bufs, last, cookie, &request, &url, png)).await {
                 Ok(pixels) => {
                     let s = shared.borrow();
-                    let in_use = |key: &str| image_in_use(&s, key);
+                    let in_use = |key: &str| avatar_in_use(&s, key);
                     let mut c = icons.borrow_mut();
-                    match c.store(flash, &request.key, pixels, in_use, &mut bufs.slot) {
-                        Ok(()) => {}
+                    match c.store(flash, &request.key, pixels, in_use, &mut bufs.http_rx[..ICON_SLOT_LEN]) {
+                        Ok(()) => trace!("avatar cached"),
                         Err(e) => {
                             defmt::warn!("icon store: {}", e);
                             c.mark_failed(&request.key);
@@ -1806,7 +1813,7 @@ async fn rest_loop(
                     None => true,
                     Some(known) => known.thumb.is_empty() && !known.checked,
                 };
-                (!w.is_empty() && need && !s.worlds_failed.contains(&api::fnv1a(w.as_bytes()))).then(|| {
+                (!w.is_empty() && need && !s.worlds_failed.is_full() && !s.worlds_failed.contains(&api::fnv1a(w.as_bytes()))).then(|| {
                     let mut id = WorldId::new();
                     copy_trim(&mut id, w);
                     id
@@ -1838,9 +1845,11 @@ async fn rest_loop(
                     let s = shared.borrow();
                     let in_use = |key: &str| image_in_use(&s, key);
                     let mut c = icons.borrow_mut();
-                    if let Err(e) = c.store(flash, &request.key, pixels, in_use, &mut bufs.slot) {
+                    if let Err(e) = c.store(flash, &request.key, pixels, in_use, &mut bufs.http_rx[..ICON_SLOT_LEN]) {
                         defmt::warn!("thumb store: {}", e);
                         c.mark_failed(&request.key);
+                    } else {
+                        trace!("thumbnail cached");
                     }
                     drop(s);
                     shared.borrow_mut().dirty = true;
@@ -1880,6 +1889,7 @@ async fn rest_loop(
                     None
                 }
             };
+            trace!("instance count available={}", users.is_some());
             let mut s = shared.borrow_mut();
             let s = &mut *s;
             if let Some(i) = s.instances.iter_mut().find(|i| i.key == key) {
@@ -1894,6 +1904,11 @@ async fn rest_loop(
 
         Timer::after_secs(2).await;
     }
+}
+
+// アイコンは背景より優先。全枠が現役のアイコンなら追い出し合いを防ぐ。
+fn avatar_in_use(s: &Shared, key: &str) -> bool {
+    s.friends.iter().any(|f| api::icon_request(&f.icon).is_some_and(|r| r.key == key))
 }
 
 /// アイコンかワールドのサムネイルとして、今だれかに使われている画像か (キャッシュから消さない)
@@ -1915,9 +1930,7 @@ async fn fetch_world(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, coo
     .await;
     let mut s = shared.borrow_mut();
     let failed = |s: &mut Shared| {
-        if s.worlds_failed.push(api::fnv1a(world.as_bytes())).is_err() {
-            s.worlds_failed.clear();
-        }
+        let _ = s.worlds_failed.push(api::fnv1a(world.as_bytes()));
     };
     match (reply, name.value) {
         (Ok(Reply { status: 200, .. }), Some(n)) => {
@@ -1957,7 +1970,10 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
     let mut path: String<96> = String::new();
 
     // --- 自分の前回ログインと居場所 (`GET /auth/user`)。pipeline が切れている間に動いていても合わせ直す ---
-    check(noinline(read_me(net, bufs, last, cookie, shared)).await)?;
+    // 初回はログイン確認の /auth/user で取得済み。
+    if shared.borrow().loaded {
+        check(noinline(read_me(net, bufs, last, cookie, shared)).await)?;
+    }
 
     // --- お気に入り (100 件ずつ)。全部読めてから入れ替える ---
     let mut fresh = Favorites { ids: Vec::new(), per_group: [0; api::FAVORITE_GROUPS], dropped: 0 };
@@ -1985,27 +2001,11 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
             path.clear();
             let _ = write!(path, "/auth/user/friends?offline=false&n={}&offset={}", FRIENDS_PAGE, page * FRIENDS_PAGE);
             let mut reader = FriendsReader::default();
-            // インスタンスの表にはお気に入りの人の居場所だけを入れる。表が埋まっていれば使われていない行を
-            // 消してから入れるので、その人の一覧の行を書き換えた後 (オブジェクトの終わり) に入れる
-            let mut id = UserId::new();
-            let mut location = Location::new();
             let reply = call_api(last, net, bufs, Method::GET, &path, None, Some(cookie), |e| {
                 let mut s = shared.borrow_mut();
                 reader.on_event(e, &fresh, &mut s.friends);
-                match *e {
-                    Event::Start { depth: 2, .. } => {
-                        id.clear();
-                        location.clear();
-                    }
-                    Event::Str { depth: 2, key: "id", value, .. } => copy_trim(&mut id, value),
-                    Event::Str { depth: 2, key: "location", value, truncated: false } => {
-                        location.clear();
-                        let _ = location.push_str(value);
-                    }
-                    Event::End { kind: Kind::Object, depth: 2 } if !location.is_empty() && fresh.contains(&id) => {
-                        s.note_instance(&location)
-                    }
-                    _ => {}
+                if let Some(location) = reader.take_location() {
+                    s.note_instance(location);
                 }
             })
             .await;
@@ -2036,7 +2036,7 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
     s.favorites = fresh;
     api::sort_online(&mut s.friends);
     s.loaded = true;
-    trace!("sync favorites={} online={}", s.favorites.ids.len(), s.friends.len());
+    trace!("sync favorites={} online={} clock={} last_login={} heap={}", s.favorites.ids.len(), s.friends.len(), clock_now().is_some(), s.my_last_login != 0, pico2w_300yen_lcd::heap::used());
     Ok(())
 }
 

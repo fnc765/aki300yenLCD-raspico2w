@@ -576,3 +576,29 @@ fn resync_keeps_times_seen_by_the_device() {
     assert_eq!((b.online_at, b.moved_at), (100, 200));
     assert_eq!((c.online_at, c.moved_at), (100, 0));
 }
+
+#[test]
+fn instance_requests_follow_complete_favorites_in_any_field_order() {
+    let mut favorites = Favorites::default();
+    favorites.insert("usr_a");
+    favorites.insert("usr_b");
+    let mut reader = FriendsReader::default();
+    let mut online = heapless::Vec::new();
+    let mut locations = vec![];
+    let mut scanner = Scanner::new();
+    let json = br#"[{"location":"wrld_x:1","id":"usr_a"},
+                   {"id":"usr_other","location":"wrld_x:2"},
+                   {"id":"usr_b","location":"wrld_y:3"},
+                   {"id":"usr_a","location":"private"}]"#;
+    for part in json.chunks(3) {
+        scanner.feed(part, |e| {
+            reader.on_event(&e, &favorites, &mut online);
+            if let Some(location) = reader.take_location() {
+                assert!(matches!(e, crate::vrc::json_scan::Event::End { depth: 2, .. }));
+                locations.push(location.to_owned());
+                assert!(reader.take_location().is_none());
+            }
+        });
+    }
+    assert_eq!(locations, ["wrld_x:1", "wrld_y:3"]);
+}

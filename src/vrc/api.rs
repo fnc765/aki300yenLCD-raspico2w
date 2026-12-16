@@ -596,24 +596,40 @@ pub struct FriendsReader {
     /// このページで見たお気に入りの数 (上限で落ちた分も含む)
     pub matched: u16,
     current: OnlineFriend,
+    location: Location,
+    location_ready: bool,
     user: UserFields,
 }
 
 impl FriendsReader {
+    /// id と location の順に依存せず、確定したお気に入りの居場所だけを返す。
+    pub fn take_location(&mut self) -> Option<&str> {
+        core::mem::take(&mut self.location_ready).then_some(self.location.as_str())
+    }
+
     pub fn on_event(&mut self, event: &Event<'_>, favorites: &Favorites, out: &mut Vec<OnlineFriend, ONLINE_MAX>) {
         match *event {
             Event::Start { kind: Kind::Object, depth: 2, .. } => {
                 self.current = OnlineFriend::default();
+                self.location.clear();
+                self.location_ready = false;
                 self.user = UserFields::default();
             }
             Event::Str { depth: 2, key, value, .. } => match key {
                 "id" => copy_str(&mut self.current.id, value),
-                "location" => set_location(&mut self.current, value),
+                "location" => {
+                    set_location(&mut self.current, value);
+                    self.location.clear();
+                    if instance_location(value).is_some() {
+                        let _ = self.location.push_str(value);
+                    }
+                }
                 _ => self.user.on_field(key, value),
             },
             Event::End { kind: Kind::Object, depth: 2 } => {
                 self.entries = self.entries.saturating_add(1);
                 if favorites.contains(&self.current.id) {
+                    self.location_ready = !self.location.is_empty();
                     self.matched = self.matched.saturating_add(1);
                     self.user.apply(&mut self.current);
                     let mut f = core::mem::take(&mut self.current);
