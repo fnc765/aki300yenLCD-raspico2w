@@ -87,13 +87,13 @@ Wi-Fi の再接続、通信エラー、429 では保存を消さない。ログ�
 (`llvm-size -A` で確かめる)。
 
 スタック: 大きな future (各ループ、TLS を含む呼び出し) は `noinline` で包み、poll のフレームを重ねない。
-`scripts/stack-report.py` の最深経路はS12 版で割り込み等を含めて 38,424 B (推定余裕 12,360 B。10 KB を割らないこと)。包む前は 57 KB で溢れ、実機は
+`scripts/stack-report.py` の最深経路は S12 版で割り込み等を含めて 38,480 B (推定余裕 12,304 B。10 KB を割らないこと)。包む前は 57 KB で溢れ、実機は
 「ログインを確かめてる…」のまま固まった。MSPLIM を設定し、panic / HardFault / スタック溢れは記録してリセットする。
 次の起動の最初の画面に「前回止まって再起動した」と理由を 5 秒出す。
 
 ## フラッシュ (プログラム)
 
-1 スロット 1,920 KB のうち約 1,795 KiB (S12 版の `llvm-size` で 1,838,028 B)。字の表が約 480 KB
+1 スロット 1,920 KiB のうち約 1,795 KiB (S12 版の `llvm-size` で 1,838,040 B)。字の表が約 480 KB
 (東雲 218 KB の代わり)。残りは約 125 KiB。
 
 ## ファイル
@@ -171,7 +171,7 @@ cmp api.vrchat.cloud.p256 pipeline.vrchat.cloud.p256
 
 ## 実機での確かめ方
 
-USB reset interface の vendor IN (0xc1, request 0x53, index 0, 4 bytes) から進捗だけを読める。
+USB reset interface の vendor IN (0xc1, request 0x53, index 2, 4 bytes) から進捗だけを読める。
 先頭バイトは 1=SD、2=Wi-Fi、3=コード取得または待機、4=QR、5=認証確認、6=一覧取得中、
 7=表示済み、8=表示済みかつ pipeline 接続、9=エラー。続く 2 バイトはリトルエンディアンで
 QR の残り秒数、表示中のオンライン件数、またはエラー分類 (1=TLS、2=DNS、3=その他) を示す。
@@ -188,11 +188,14 @@ S12 用 UART0 TX を追加する。GP0 と I²C0 は共用なので、I²C 機�
 3.3 V の USB-UART 変換器の RX を GP0 に、GND 同士を接続。115200 bps、8N1。受信操作はない。
 
 
+S12 の data 区画なし構成では、初回承認で `login saved to SD` が出た後に再起動し、
+`saved login=true` → `auth/user` の HTTP 200 → pipeline の HTTP 101 → 一覧同期を確認した。
+このとき `device/code` は発行されない。人数を取得できた場合は `instance count available=true` が出る。
+
 ## まだ確かめていないこと
 
 - アイコンの取得 (リダイレクト先が TLS 1.3 で話せるか、画像が PNG で来るか) は実機で確かめる。
 - ワールドのサムネイルが `/image/…/128` で PNG として来るか (来なければ無地のまま)。
-- `GET /instances/{location}` で人数が取れるか (nonce 付きの居場所をそのまま渡している)。
 - 自分の居場所: `GET /auth/user` の `presence` と pipeline の `user-location` の中身 (VRCX の説明に合わせただけ)。
   見出しには出さないが、同じインスタンスのフレンドの水色の印に使う。
 - `last_login` が、この端末の API の呼び出しでは変わらず、ゲームやサイトにログインしたときだけ変わるか。
