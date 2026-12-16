@@ -93,6 +93,8 @@ pub struct Head<'a> {
     pub clock: Option<Clock>,
     /// VRChat から最後にデータを受け取った日時。まだなら None
     pub synced: Option<Clock>,
+    /// 自分が前回 VRChat にログインしてからの分。分からなければ None
+    pub last_login_min: Option<u32>,
     pub online: usize,
     pub favorites: usize,
     pub link: Link,

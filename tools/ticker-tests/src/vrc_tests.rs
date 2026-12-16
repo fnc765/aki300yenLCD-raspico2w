@@ -554,6 +554,7 @@ fn next_head() -> Head<'static> {
     Head {
         clock: Some(Clock { month: 12, day: 16, weekday: 3, hour: 16, minute: 15 }),
         synced: Some(Clock { month: 12, day: 16, weekday: 3, hour: 16, minute: 14 }),
+        last_login_min: Some(2 * 1440 + 300),
         online: 9,
         favorites: 18,
         link: Link::Live,
@@ -756,6 +757,10 @@ fn http_date_becomes_jst_clock() {
     let u = http_date_unix("Tue, 29 Feb 2028 23:59:59 GMT").unwrap();
     assert_eq!(Clock::from_unix_jst(u), Clock { month: 3, day: 1, weekday: 3, hour: 8, minute: 59 });
     assert_eq!(Clock::from_unix_jst(0), Clock { month: 1, day: 1, weekday: 4, hour: 9, minute: 0 });
+    assert_eq!(crate::vrc::api::iso_unix("2026-12-16T07:15:18.123Z"), Some(1_797_405_318));
+    assert_eq!(crate::vrc::api::iso_unix("2026-12-16T07:15:18Z"), Some(1_797_405_318));
+    assert_eq!(crate::vrc::api::iso_unix("2026-12-16 07:15:18"), None);
+    assert_eq!(crate::vrc::api::iso_unix(""), None);
     for bad in ["", "Wed, 16 Dec 2026", "Wed, 16 Foo 2026 07:15:18 GMT", "Wed, 16 Dec 2026 25:15:18 GMT", "Wed, 32 Dec 2026 07:15:18 GMT"] {
         assert_eq!(http_date_unix(bad), None, "{bad}");
     }

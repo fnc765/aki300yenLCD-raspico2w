@@ -78,7 +78,9 @@ fn head(f: &mut Frame<'_>, h: &Head<'_>, cards: &[Card<'_>], page: usize, pages:
     s.clear();
     let _ = write!(s, "{in_game}");
     right = right_text(f, &s, right, 1, TEXT) - 4;
-    right -= icon(f, &GAME_ICON, right - 13, 4, SUB) + 10;
+    right -= icon(f, &PERSON_ICON, right - 12, 3, SUB);
+    dot(f, right + 9, 11, 2, LIVE);
+    right -= 10;
     if pages > 1 {
         for i in (0..pages.min(8)).rev() {
             let on = i == page % pages;
@@ -94,23 +96,45 @@ fn head(f: &mut Frame<'_>, h: &Head<'_>, cards: &[Card<'_>], page: usize, pages:
         let x = f.text(&s, 4, 1, right, TEXT) + 8;
         s.clear();
         let _ = write!(s, "{}/{} {}", c.month, c.day, c.weekday_ja());
-        f.text(&s, x, 1, right, SUB);
+        let x = f.text(&s, x, 1, right, SUB) + 12;
+        // 前回ログインから: 入りきらなければ出さない
+        if let Some(min) = h.last_login_min {
+            s.clear();
+            let _ = write!(s, "前回ログイン {}", ago(min));
+            if x + text_width(&s) <= right - 8 {
+                f.text(&s, x, 1, right, DIMTEXT);
+            }
+        }
     }
+}
+
+/// 「35分前」「5時間前」「2日前」
+fn ago(min: u32) -> String<16> {
+    let mut s = String::new();
+    let _ = match min {
+        0 => write!(s, "いま"),
+        1..=59 => write!(s, "{min}分前"),
+        60..=1439 => write!(s, "{}時間前", min / 60),
+        _ => write!(s, "{}日前", min / 1440),
+    };
+    s
 }
 
 /// 見出しの絵 ('#' が点)
 type Icon = [&'static str];
 
-/// ゲームのコントローラー (ゲームの中のフレンドの数)
-static GAME_ICON: [&str; 8] = [
-    ".###....###.",
-    "############",
-    "##.#####.###",
-    "#...###.#.##",
-    "##.#####.###",
-    "############",
-    "###......###",
-    ".##......##.",
+/// 人 (右下に緑の点を重ねて「オンライン」)
+static PERSON_ICON: [&str; 10] = [
+    "...###....",
+    "..#####...",
+    "..#####...",
+    "..#####...",
+    "...###....",
+    "..........",
+    ".#######..",
+    "#########.",
+    "#######...",
+    "######....",
 ];
 
 /// 回る矢印 (最後に受け取った時刻)

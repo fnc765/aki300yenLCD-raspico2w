@@ -330,6 +330,8 @@ struct Shared {
     link: Link,
     /// VRChat から最後にデータを受け取った UNIX 時刻 (0 = まだ)。見出しに小さく出す
     synced_unix: u32,
+    /// 自分が前回 VRChat にログインした UNIX 時刻 (`last_login`。0 = 分からない)
+    my_last_login: u32,
     /// 最初の一覧を読み終えた
     loaded: bool,
     /// 一覧を読み直している (画面はそのまま)
@@ -353,6 +355,7 @@ impl Shared {
             worlds_failed: Vec::new(),
             link: Link::Syncing,
             synced_unix: 0,
+            my_last_login: 0,
             loaded: false,
             syncing: false,
             need_resync: false,
@@ -632,6 +635,11 @@ fn set_clock(unix: u64) {
     if let Ok(v) = u32::try_from(unix.saturating_sub(up)) {
         UNIX_MINUS_UPTIME.store(v, Ordering::Relaxed);
     }
+}
+
+/// `last_login` を UNIX 時刻に (読めなければ 0)
+fn login_unix(v: Option<&str>) -> u32 {
+    v.and_then(api::iso_unix).and_then(|t| u32::try_from(t).ok()).unwrap_or(0)
 }
 
 /// 今の UNIX 時刻。まだ分からなければ None
@@ -942,9 +950,11 @@ async fn main(spawner: Spawner) {
         display.present().await;
         let mut me = TopString::<64>::new("displayName");
         let mut my_location = MyLocationReader::default();
+        let mut last_login = TopString::<32>::new("last_login");
         let reply = call_api(&mut last, &net, rest, Method::GET, "/auth/user", None, Some(&cookie), |e| {
             me.on_event(e);
             my_location.on_event(e);
+            last_login.on_event(e);
         })
         .await;
         match reply {
@@ -982,6 +992,7 @@ async fn main(spawner: Spawner) {
             s.reset(&me_name);
             s.my_location = my_location.result();
             s.my_moved_at = 0;
+            s.my_last_login = login_unix(last_login.value.as_deref());
             let mine = s.my_location.clone();
             s.note_instance(&mine);
         }
@@ -1690,6 +1701,14 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
     shared.borrow_mut().syncing = true;
     let mut path: String<96> = String::new();
 
+    // --- 自分の前回ログイン (`GET /auth/user` の `last_login`) ---
+    let mut last_login = TopString::<32>::new("last_login");
+    check(call_api(last, net, bufs, Method::GET, "/auth/user", None, Some(cookie), |e| last_login.on_event(e)).await)?;
+    let t = login_unix(last_login.value.as_deref());
+    if t != 0 {
+        shared.borrow_mut().my_last_login = t;
+    }
+
     // --- お気に入り (100 件ずつ)。全部読めてから入れ替える ---
     let mut fresh = Favorites { ids: Vec::new(), per_group: [0; api::FAVORITE_GROUPS], dropped: 0 };
     let mut offset: u16 = 0;
@@ -1944,6 +1963,7 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize, n
     let head = Head {
         clock: clock_now(),
         synced: (s.synced_unix != 0).then(|| Clock::from_unix_jst(u64::from(s.synced_unix))),
+        last_login_min: unix_now().filter(|_| s.my_last_login != 0).map(|t| t.saturating_sub(s.my_last_login) / 60),
         online: s.friends.len(),
         favorites: s.favorites.ids.len(),
         link: s.link,

@@ -417,7 +417,25 @@ pub fn http_date_unix(date: &str) -> Option<u64> {
     if !(1..=31).contains(&day) || !(1970..=9999).contains(&year) || h > 23 || m > 59 || s > 60 {
         return None;
     }
-    // 年月日から 1970-01-01 からの日数へ (Howard Hinnant の days_from_civil)
+    unix_from_civil(year, month, day, h, m, s)
+}
+
+/// ISO 8601 の UTC (`2026-12-14T12:34:56.789Z`) を UNIX 時刻にする。`GET /auth/user` の `last_login` に使う
+pub fn iso_unix(t: &str) -> Option<u64> {
+    let b = t.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || !t.ends_with('Z') {
+        return None;
+    }
+    let num = |r: core::ops::Range<usize>| t.get(r).and_then(|s| s.parse::<i64>().ok());
+    let (y, mo, d, h, mi, s) = (num(0..4)?, num(5..7)?, num(8..10)?, num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || y < 1970 || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    unix_from_civil(y, mo, d, h, mi, s)
+}
+
+/// UTC の年月日時分秒を UNIX 時刻へ (Howard Hinnant の days_from_civil)
+fn unix_from_civil(year: i64, month: i64, day: i64, h: i64, m: i64, s: i64) -> Option<u64> {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
