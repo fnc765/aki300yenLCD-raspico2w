@@ -220,7 +220,15 @@ pub fn avatar(f: &mut Frame<'_>, x: i32, y: i32, d: i32, card: &Card<'_>, ring: 
                 let ox = (px - ring_w).max(0) as u32;
                 let oy = (py - ring_w).max(0) as u32;
                 let c = sample(&icon, ox * size16 / ix, oy * size16 / ix, (ox + 1) * size16 / ix, (oy + 1) * size16 / ix);
-                if hollow { blend(BG, c, 20) } else { c }
+                if card.status == UserStatus::Offline {
+                    blend(BG, gray565(c), 16)
+                } else if hollow {
+                    blend(BG, c, 20)
+                } else {
+                    c
+                }
+            } else if card.status == UserStatus::Offline {
+                blend(BG, gray565(fallback), 20)
             } else {
                 fallback
             };
@@ -239,6 +247,15 @@ pub fn avatar(f: &mut Frame<'_>, x: i32, y: i32, d: i32, card: &Card<'_>, ring: 
         let w = text_width(&s);
         f.text(&s, x + d / 2 - w / 2, y + d / 2 - 7, x + d, TEXT);
     }
+}
+
+/// 白黒にする (オフラインの人のアイコン)
+pub fn gray565(c: u16) -> u16 {
+    let r = u32::from((c >> 11) & 31) * 2;
+    let g = u32::from((c >> 5) & 63);
+    let b = u32::from(c & 31) * 2;
+    let l = ((r * 77 + g * 150 + b * 29) >> 8).min(63) as u16;
+    ((l >> 1) << 11) | (l << 5) | (l >> 1)
 }
 
 /// 名前から決まる色 (アイコンが無い人の丸)

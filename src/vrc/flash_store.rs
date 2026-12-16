@@ -123,9 +123,21 @@ impl IconCache {
     /// 鍵のアイコン (40×40 の RGB565、フラッシュの窓を直接指す)
     pub fn find(&self, key: &str) -> Option<&'static [u16]> {
         let i = self.slots[..self.count].iter().position(|s| s.as_ref().is_some_and(|s| s.key.as_str() == key))?;
+        Some(self.pixels(i))
+    }
+
+    /// 鍵の hash ([`crate::vrc::api::fnv1a`]) でアイコンを探す (鍵そのものを持っておけないとき用)
+    pub fn find_hash(&self, hash: u32) -> Option<&'static [u16]> {
+        let i = self.slots[..self.count]
+            .iter()
+            .position(|s| s.as_ref().is_some_and(|s| crate::vrc::api::fnv1a(s.key.as_bytes()) == hash))?;
+        Some(self.pixels(i))
+    }
+
+    fn pixels(&self, i: usize) -> &'static [u16] {
         let offset = self.first + i as u32 * SECTOR + ICON_HEADER_LEN as u32;
         // Safety: 同上。セクタの先頭 + 128 なので 2 バイト境界に揃っている。リトルエンディアンで書いてある
-        Some(unsafe { core::slice::from_raw_parts((XIP_NOTRANSLATE_BASE + offset) as *const u16, ICON_PIXELS) })
+        unsafe { core::slice::from_raw_parts((XIP_NOTRANSLATE_BASE + offset) as *const u16, ICON_PIXELS) }
     }
 
     pub fn is_failed(&self, key: &str) -> bool {

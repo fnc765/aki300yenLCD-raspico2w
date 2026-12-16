@@ -162,10 +162,58 @@ fn icon(f: &mut Frame<'_>, rows: &Icon, x: i32, y: i32, c: u16) -> i32 {
     rows.first().map_or(0, |r| r.len() as i32)
 }
 
+/// オフラインの人の輪と点の色
+const OFFLINE: u16 = rgb(26, 27, 32);
+
+/// 誰もいなくて、最近オフラインになった人も知らないとき: 灰色の人の丸と一言
 fn empty(f: &mut Frame<'_>) {
-    let msg = "お気に入りの人は、いまだれもいないみたい";
-    let w = text_width(msg);
-    f.text(msg, (WIDTH - w) / 2, 48, WIDTH, SUB);
+    let msg = "お気に入りの人はみんなオフライン";
+    let w = 30 + text_width(msg);
+    let x = (WIDTH - w) / 2;
+    let cy = HEAD_H + (HEIGHT - HEAD_H) / 2;
+    ring(f, x + 11, cy, 11, 2, OFFLINE);
+    icon(f, &PERSON_ICON, x + 7, cy - 5, OFFLINE);
+    f.text(msg, x + 30, cy - 8, WIDTH, SUB);
+}
+
+/// 輪 (中心 cx, cy、半径 r、太さ t)
+fn ring(f: &mut Frame<'_>, cx: i32, cy: i32, r: i32, t: i32, c: u16) {
+    for y in -r..=r {
+        for x in -r..=r {
+            let d2 = x * x + y * y;
+            if d2 <= r * r && d2 > (r - t) * (r - t) {
+                f.put(cx + x, cy + y, c);
+            }
+        }
+    }
+}
+
+/// 最近オフラインになった人 (6 人まで): 白黒のアイコン、灰色の輪と名前、「オフライン」とその後の時間
+fn draw_offline(f: &mut Frame<'_>, offline: &[Card<'_>]) {
+    const CW: i32 = 133;
+    const CH: i32 = 39;
+    const D: i32 = 25;
+    f.fill(CW, HEAD_H + 4, 1, HEIGHT - HEAD_H - 8, RULE);
+    f.fill(CW * 2 + 1, HEAD_H + 4, 1, HEIGHT - HEAD_H - 8, RULE);
+    f.fill(4, HEAD_H + 1 + CH, WIDTH - 8, 1, RULE);
+    for (i, c) in offline.iter().take(GRID6_PER_PAGE).enumerate() {
+        let x = (i as i32 % 3) * (CW + 1);
+        let y = HEAD_H + 1 + (i as i32 / 3) * (CH + 1);
+        avatar(f, x + 5, y + 7, D, c, OFFLINE, 2, false);
+        // 右下の灰色の点 (VRChat の状態の点のように)
+        dot(f, x + 5 + D - 3, y + 7 + D - 3, 4, BG);
+        dot(f, x + 5 + D - 3, y + 7 + D - 3, 3, OFFLINE);
+        let tx = x + 5 + D + 4;
+        let right = x + CW - 4;
+        let mut nr = right;
+        if let Some(m) = c.since_min {
+            let t = since_short(m);
+            nr = small_right(f, &t, right, y + 6, DIMTEXT) - 4;
+        }
+        let n: String<64> = fit(c.name, nr - tx);
+        f.text(&n, tx, y + 3, nr, SUB);
+        f.text("オフライン", tx, y + 21, right, DIMTEXT);
+    }
 }
 
 // ============================================================
@@ -293,12 +341,22 @@ pub fn pages(layout: CleanLayout, cards: &[Card<'_>]) -> usize {
 
 /// 画面全体
 pub fn draw(f: &mut Frame<'_>, layout: CleanLayout, h: &Head<'_>, cards: &[Card<'_>], page: usize) {
+    draw_with_offline(f, layout, h, cards, &[], page);
+}
+
+/// 画面全体。オンラインのお気に入りが誰もいなければ、最近オフラインになった人 (`offline`、
+/// 新しい順、`since_min` はオフラインになってからの分) を VRChat のフレンド一覧のオフラインのように灰色で並べる
+pub fn draw_with_offline(f: &mut Frame<'_>, layout: CleanLayout, h: &Head<'_>, cards: &[Card<'_>], offline: &[Card<'_>], page: usize) {
     f.clear(BG);
     let n = pages(layout, cards);
     let page = page % n;
     head(f, h, cards, page, n);
     if cards.is_empty() {
-        empty(f);
+        if offline.is_empty() {
+            empty(f);
+        } else {
+            draw_offline(f, offline);
+        }
         return;
     }
     match layout {

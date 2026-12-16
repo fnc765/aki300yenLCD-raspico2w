@@ -742,6 +742,19 @@ fn clean_previews() {
     let out = Head { online: 0, me: MePlace { world: "", users: None, since_min: None, instance: 0 }, ..next_head() };
     clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &out, &[], 0);
     save_ppm("clean_empty", &data);
+    // だれもいない。最近オフラインになった人を灰色で並べる (新しい順、時間はオフラインになってから)
+    let mut off: Vec<Card<'_>> = c.iter().take(5).copied().collect();
+    for (card, m) in off.iter_mut().zip([3u16, 18, 52, 140, 400]) {
+        card.status = UserStatus::Offline;
+        card.in_game = false;
+        card.since_min = Some(m);
+        card.world_icon = None;
+        card.users = None;
+        card.fresh = false;
+    }
+    let mut data = new_frame();
+    clean::draw_with_offline(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &out, &[], &off, 0);
+    save_ppm("clean_offline", &data);
 }
 
 #[test]

@@ -194,7 +194,7 @@ const FAVORITES_PAGE: u16 = 100;
 const FRIENDS_PAGES_MAX: u16 = 20;
 const DHCP_TIMEOUT: Duration = Duration::from_secs(20);
 /// ワールド名のキャッシュ
-const WORLDS_MAX: usize = 24;
+const WORLDS_MAX: usize = 22;
 /// 人数を覚えるインスタンスの数
 const INSTANCES_MAX: usize = 12;
 /// インスタンスの人数を読み直す間隔
@@ -313,8 +313,45 @@ struct Instance {
     checked: Option<Instant>,
 }
 
+/// 最近オフラインになったお気に入りの人 (誰もオンラインでないときに灰色で並べる)
+/// (RAM を食わないよう、ID とアイコンの鍵は hash で持つ)
+struct OfflineFriend {
+    /// [`api::user_key`] (お気に入りの表と同じ)
+    id: u64,
+    /// 名前 (画面のマスに入る分だけ。32 バイトを超える分は落とす)
+    name: String<32>,
+    /// アイコンのキャッシュの鍵の hash (`fnv1a(IconRequest::key)`。無ければ 0)
+    icon: u32,
+    /// オフラインになった時刻 ([`now_s`])
+    at: u32,
+}
+
+/// 覚えておくオフラインの人の数 (1 画面ぶん)
+const OFFLINE_KEEP: usize = 6;
+
+/// オンラインの一覧から外れた人を「最近オフライン」の先頭に入れる (溢れたら古い人を捨てる)。
+/// 一覧の読み直しや pipeline の処理のスタックを増やさないよう、別の関数にしておく
+#[inline(never)]
+fn went_offline(offline: &mut Vec<OfflineFriend, OFFLINE_KEEP>, f: &OnlineFriend, now: u32) {
+    let id = api::user_key(&f.id);
+    offline.retain(|o| o.id != id);
+    if offline.is_full() {
+        offline.pop();
+    }
+    let icon = api::icon_request(&f.icon).map_or(0, |r| api::fnv1a(r.key.as_bytes()));
+    let mut entry = OfflineFriend { id, name: String::new(), icon, at: now };
+    for ch in f.name.chars() {
+        if entry.name.push(ch).is_err() {
+            break;
+        }
+    }
+    let _ = offline.insert(0, entry);
+}
+
 struct Shared {
     me: api::Name,
+    /// 最近オフラインになったお気に入りの人 (新しい順)。起動してから見た人だけ
+    offline: Vec<OfflineFriend, OFFLINE_KEEP>,
     favorites: Favorites,
     friends: Vec<OnlineFriend, ONLINE_MAX>,
     worlds: Vec<World, WORLDS_MAX>,
@@ -345,6 +382,7 @@ impl Shared {
     const fn new() -> Self {
         Self {
             me: String::new(),
+            offline: Vec::new(),
             favorites: Favorites { ids: Vec::new(), per_group: [0; api::FAVORITE_GROUPS], dropped: 0 },
             friends: Vec::new(),
             worlds: Vec::new(),
@@ -433,6 +471,12 @@ impl Shared {
         let _ = w.thumb.push_str(thumb);
         let _ = self.worlds.push(w);
         true
+    }
+
+    /// オンラインになった人を「最近オフライン」から外す
+    fn back_online(&mut self, id: &UserId) {
+        let id = api::user_key(id);
+        self.offline.retain(|o| o.id != id);
     }
 
     /// ログインなどを見出しに出す (溜まっていれば古いものを捨てる)
@@ -1417,6 +1461,7 @@ fn apply_pipeline(payload: &mut [u8], shared: &RefCell<Shared>) {
     match kind {
         EventKind::Offline => {
             if let Some(i) = pos {
+                went_offline(&mut s.offline, &s.friends[i], now);
                 s.friends.remove(i);
                 s.dirty = true;
             }
@@ -1428,6 +1473,7 @@ fn apply_pipeline(payload: &mut [u8], shared: &RefCell<Shared>) {
     if !s.favorites.contains(&ev.user_id) {
         return;
     }
+    s.back_online(&ev.user_id);
     let mut merged = ev.merged(kind, pos.map(|i| &s.friends[i]));
     // pipeline が知らせてきた人はオンラインと確かめられた
     merged.stale = false;
@@ -1764,7 +1810,14 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
         }
         return Err(e);
     }
+    let now = now_s();
+    let s = &mut *s;
+    for f in s.friends.iter().filter(|f| f.stale) {
+        went_offline(&mut s.offline, f, now);
+    }
     s.friends.retain(|f| !f.stale);
+    let online = &s.friends;
+    s.offline.retain(|o| !online.iter().any(|f| api::user_key(&f.id) == o.id));
     s.favorites = fresh;
     api::sort_online(&mut s.friends);
     s.loaded = true;
@@ -1976,6 +2029,27 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize, n
     };
     let pages = clean::pages(LAYOUT, &cards);
     let page = page % pages;
+    if cards.is_empty() {
+        // 誰もいなければ、最近オフラインになった人を灰色で (同じ入れ物を使い回してスタックを節約)
+        for o in s.offline.iter().filter(|o| s.favorites.ids.contains(&o.id)) {
+            let _ = cards.push(Card {
+                name: &o.name,
+                status: api::UserStatus::Offline,
+                in_game: false,
+                place: "",
+                note: "",
+                icon: (o.icon != 0).then(|| icons.find_hash(o.icon)).flatten().map(|px| IconRef { size: ICON_SIZE as u16, px }),
+                instance: 0,
+                users: None,
+                since_min: minutes(o.at),
+                with_me: false,
+                fresh: false,
+                world_icon: None,
+            });
+        }
+        clean::draw_with_offline(f, LAYOUT, &head, &[], &cards, 0);
+        return 0;
+    }
     clean::draw(f, LAYOUT, &head, &cards, page);
     if let Some((id, kind, ms)) = notice
         && let Some(i) = s.friends.iter().position(|fr| fr.id == *id)
