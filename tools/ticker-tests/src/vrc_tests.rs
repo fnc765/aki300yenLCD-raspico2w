@@ -536,14 +536,17 @@ fn status_polling_does_not_burst_on_qr_renewal() {
     for _ in 0..12 {
         let mut elapsed = 0;
         let mut count = 0;
-        while elapsed + interval < 300 {
-            elapsed += interval;
+        while let Some(delay) = poll_delay(interval, 5, 300 - elapsed) {
+            elapsed += delay;
             count += 1;
             interval = next_poll_secs(interval, 5);
         }
         counts.push(count);
     }
-    assert_eq!(counts, [6, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4]);
+    assert_eq!(counts, [7, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5]);
+    assert_eq!(poll_delay(60, 5, 44), Some(39));
+    assert_eq!(poll_delay(60, 5, 9), None);
+    assert_eq!(poll_delay(60, 90, 80), None);
     assert_eq!(next_poll_secs(60, 90), 90);
     assert_eq!(next_poll_secs(u32::MAX, 5), 60);
 }
