@@ -79,6 +79,9 @@ fn small_glyph(ch: char) -> Option<[u8; 7]> {
         'E' => [0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f],
         'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0a],
         '?' => [0x0e, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c],
+        'O' => [0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e],
+        'I' => [0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e],
         // 人の形 (人数の印)
         '@' => [0x0e, 0x0e, 0x04, 0x1f, 0x04, 0x0a, 0x11],
         ' ' => [0; 7],
@@ -119,7 +122,7 @@ pub fn pill(f: &mut Frame<'_>, s: &str, x: i32, y: i32, bg: u16, fg: u16) -> i32
 }
 
 /// 東雲を 2 倍で描く (名前を大きく出す)
-fn big_text(f: &mut Frame<'_>, s: &str, x: i32, y: i32, right: i32, c: u16) -> i32 {
+pub(crate) fn big_text(f: &mut Frame<'_>, s: &str, x: i32, y: i32, right: i32, c: u16) -> i32 {
     shinonome::draw_text(s, 0, 0, (right - x) / 2, |px, py| {
         f.fill(x + px * 2, y + py * 2, 2, 2, c);
     }) * 2
@@ -167,7 +170,7 @@ pub fn users_label(users: (u16, u16)) -> String<16> {
     s
 }
 
-fn users_short(users: (u16, u16)) -> String<12> {
+pub(crate) fn users_short(users: (u16, u16)) -> String<12> {
     let mut s = String::new();
     if users.1 > 0 {
         let _ = write!(s, "@{}/{}", users.0, users.1);
@@ -313,21 +316,21 @@ const SLOT_W: i32 = 86;
 const SLOTS: usize = 3;
 
 /// 1 行 (同じインスタンスの人たち)
-struct Group {
+pub(crate) struct Group {
     /// 先頭の人の番号 (ワールド名などはこの人から取る)
-    first: usize,
-    members: Vec<u8, 48>,
-    kind: GroupKind,
+    pub(crate) first: usize,
+    pub(crate) members: Vec<u8, 48>,
+    pub(crate) kind: GroupKind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum GroupKind {
+pub(crate) enum GroupKind {
     Instance,
     Private,
     Web,
 }
 
-fn groups(cards: &[Card<'_>], me: u32) -> Vec<Group, 48> {
+pub(crate) fn groups(cards: &[Card<'_>], me: u32) -> Vec<Group, 48> {
     let mut out: Vec<Group, 48> = Vec::new();
     for (i, c) in cards.iter().enumerate() {
         let kind = if !c.in_game {

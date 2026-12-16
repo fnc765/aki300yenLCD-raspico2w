@@ -83,6 +83,8 @@ pub struct Card<'a> {
     pub with_me: bool,
     /// ログインしたばかり (目印を付ける)
     pub fresh: bool,
+    /// ワールドのサムネイル (正方形に切り抜いたもの、取れていなければ None)
+    pub world_icon: Option<IconRef<'a>>,
 }
 
 /// 接続の状態 (見出しの右端)
@@ -172,7 +174,7 @@ pub(crate) fn text_center(f: &mut Frame<'_>, s: &str, cx: i32, y: i32, width: i3
 }
 
 /// アイコンの (u, v) (0..size、16 倍の固定小数) 付近を箱フィルタで読む
-fn sample(icon: &IconRef<'_>, x0: u32, y0: u32, x1: u32, y1: u32) -> u16 {
+pub(crate) fn sample(icon: &IconRef<'_>, x0: u32, y0: u32, x1: u32, y1: u32) -> u16 {
     let size = u32::from(icon.size);
     let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
     let ys = (y0 >> 4).min(size - 1);
@@ -240,7 +242,7 @@ pub fn avatar(f: &mut Frame<'_>, x: i32, y: i32, d: i32, card: &Card<'_>, ring: 
 }
 
 /// 名前から決まる色 (アイコンが無い人の丸)
-fn initial_color(name: &str) -> u16 {
+pub(crate) fn initial_color(name: &str) -> u16 {
     let h = name.bytes().fold(2166136261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16777619));
     let hues = [rgb(40, 20, 50), rgb(14, 30, 52), rgb(12, 40, 30), rgb(50, 30, 12), rgb(46, 16, 26), rgb(24, 24, 44)];
     hues[(h % hues.len() as u32) as usize]

@@ -762,6 +762,8 @@ pub mod vrc_screen;
 pub mod vrc_design;
 #[path = "../../../src/vrc/layouts.rs"]
 pub mod vrc_layouts;
+#[path = "../../../src/vrc/pop.rs"]
+pub mod vrc_pop;
 #[path = "../../../src/vrc/pipeline.rs"]
 pub mod vrc_pipeline;
 #[path = "../../../src/vrc/png.rs"]
@@ -776,6 +778,7 @@ pub mod vrc {
     pub use super::vrc_design as design;
     pub use super::vrc_layouts as layouts;
     pub use super::vrc_pipeline as pipeline;
+    pub use super::vrc_pop as pop;
     pub use super::vrc_png as png;
     pub use super::vrc_store as store;
     pub use super::vrc_ws as ws;

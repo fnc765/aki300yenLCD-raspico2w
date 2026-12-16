@@ -541,6 +541,7 @@ fn next_cards(s: &[(Next, Vec<u16>)]) -> Vec<Card<'_>> {
             since_min: n.since,
             with_me: n.instance == 1,
             fresh: n.fresh,
+            world_icon: None,
         })
         .collect()
 }
@@ -608,4 +609,109 @@ fn layout_previews() {
     let mut data = new_frame();
     layouts::draw_spotlight_notice(&mut Frame(&mut data), &c[2], NoticeKind::Online);
     save_ppm("next_notice_full", &data);
+}
+
+// ------------------------------------------------------------
+// にぎやかな見た目の案 (`vrc::pop`)。ワールドの絵も作り物
+// ------------------------------------------------------------
+
+use crate::vrc::pop::{self, PopLayout, PopNotice};
+
+/// 作り物のワールドの絵 (空、地面、建物の影)
+fn fake_world(size: u16, kind: u32) -> Vec<u16> {
+    let s = size as i32;
+    let skies = [(8u16, 10u16, 24u16), (30, 20, 12), (4, 24, 28), (20, 8, 22)];
+    let (sr, sg, sb) = skies[kind as usize % skies.len()];
+    let mut px = vec![0u16; (s * s) as usize];
+    for y in 0..s {
+        for x in 0..s {
+            let t = y as u16 * 16 / size;
+            let (mut r, mut g, mut b) = (sr + t, sg + t * 2, sb + t);
+            // 月 / 太陽
+            let (dx, dy) = (x - s * 3 / 4, y - s / 4);
+            if dx * dx + dy * dy < (s / 8) * (s / 8) {
+                (r, g, b) = (31, 58, 20);
+            }
+            // 建物の影
+            let hgt = s / 2 + ((x * 7 + kind as i32 * 13) % 5) * s / 20 - if (x / (s / 6)) % 2 == 0 { s / 8 } else { 0 };
+            if y > hgt {
+                (r, g, b) = (3, 4, 8);
+                if (x % 5 == 2) && (y % 6 == 3) && y < s - 4 {
+                    (r, g, b) = (30, 52, 10);
+                }
+            }
+            px[(y * s + x) as usize] = (r.min(31) << 11) | (g.min(63) << 5) | b.min(31);
+        }
+    }
+    px
+}
+
+fn pop_worlds() -> Vec<(&'static str, Vec<u16>)> {
+    ["The Black Cat", "Midnight Rooftop", "Movie & Chill"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, n)| (n, fake_world(32, i as u32)))
+        .collect()
+}
+
+fn pop_cards<'a>(s: &'a [(Next, Vec<u16>)], w: &'a [(&'static str, Vec<u16>)]) -> Vec<Card<'a>> {
+    let mut c = next_cards(s);
+    for card in &mut c {
+        card.world_icon = w.iter().find(|(n, _)| *n == card.place).map(|(_, px)| IconRef { size: 32, px });
+    }
+    c
+}
+
+#[test]
+fn pop_renders_every_page_without_panicking() {
+    let s = next_samples();
+    let w = pop_worlds();
+    let c = pop_cards(&s, &w);
+    for take in [0usize, 1, 3, 9] {
+        for l in PopLayout::ALL {
+            for page in 0..pop::pages(l, &c[..take], 1) + 1 {
+                for phase in 0..2 {
+                    let mut data = new_frame();
+                    pop::draw(&mut Frame(&mut data), l, &next_head(), &c[..take], page, phase);
+                }
+            }
+        }
+    }
+    let mut data = new_frame();
+    for k in [PopNotice::Login, PopNotice::Joined, PopNotice::Offline] {
+        for who in &c {
+            pop::draw_toast(&mut Frame(&mut data), who, k);
+            pop::draw_notice(&mut Frame(&mut data), who, k);
+        }
+    }
+}
+
+#[test]
+fn pop_previews() {
+    let s = next_samples();
+    let w = pop_worlds();
+    let c = pop_cards(&s, &w);
+    let h = next_head();
+    for (l, name) in [(PopLayout::Tiles, "1_tiles"), (PopLayout::Cards, "2_cards"), (PopLayout::Worlds, "3_worlds")] {
+        for page in 0..2 {
+            let mut data = new_frame();
+            pop::draw(&mut Frame(&mut data), l, &h, &c, page, 0);
+            save_ppm(&format!("pop_{name}_{page}"), &data);
+        }
+    }
+    let mut data = new_frame();
+    pop::draw(&mut Frame(&mut data), PopLayout::Tiles, &h, &c, 0, 1);
+    save_ppm("pop_1_tiles_0_phase1", &data);
+    let mut data = new_frame();
+    pop::draw(&mut Frame(&mut data), PopLayout::Cards, &h, &c, 0, 0);
+    pop::draw_toast(&mut Frame(&mut data), &c[3], PopNotice::Login);
+    save_ppm("pop_notice_toast", &data);
+    for (k, name) in [(PopNotice::Login, "login"), (PopNotice::Joined, "joined")] {
+        let mut data = new_frame();
+        pop::draw_notice(&mut Frame(&mut data), if k == PopNotice::Joined { &c[2] } else { &c[3] }, k);
+        save_ppm(&format!("pop_notice_{name}"), &data);
+    }
+    let mut data = new_frame();
+    pop::draw(&mut Frame(&mut data), PopLayout::Cards, &h, &[], 0, 0);
+    save_ppm("pop_empty", &data);
 }
