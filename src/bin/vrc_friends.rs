@@ -1265,10 +1265,11 @@ async fn session(
     display: &mut Display,
     #[cfg(feature = "board-s12")] button: &mut embassy_rp::gpio::Input<'_>,
 ) -> End {
+    let png = RefCell::new(png);
     let result = select4(
         noinline(pipeline_loop(net, wsb, pipe_token, shared, stack)),
-        noinline(rest_loop(net, rest, last, cookie, shared, icons, sd, flash, png)),
-        noinline(display_loop(display, shared, icons, sd)),
+        noinline(rest_loop(net, rest, last, cookie, shared, icons, sd, flash, &png)),
+        noinline(display_loop(display, shared, icons, sd, &png)),
         #[cfg(feature = "board-s12")]
         noinline(button_loop(button, shared)),
         #[cfg(not(feature = "board-s12"))]
@@ -1775,10 +1776,14 @@ async fn rest_loop(
     icons: &RefCell<IconCache>,
     sd: &SdVolumeManager,
     flash: &mut OtaFlash,
-    png: &mut PngIcon,
+    png: &RefCell<&mut PngIcon>,
 ) -> End {
     let mut next_resync = Instant::now();
     loop {
+        if !shared.borrow().notices.is_empty() && shared.borrow().loaded {
+            Timer::after_millis(100).await;
+            continue;
+        }
         let due = {
             let s = shared.borrow();
             s.need_resync || Instant::now() >= next_resync
@@ -1818,7 +1823,8 @@ async fn rest_loop(
             }).filter(|_| c.has_spare(|key| avatar_in_use(&s, key)))
         };
         if let Some((request, url)) = icon_job {
-            match noinline(fetch_icon(net, bufs, last, cookie, &request, &url, png)).await {
+            let mut decoder = png.borrow_mut();
+            match noinline(fetch_icon(net, bufs, last, cookie, &request, &url, &mut decoder)).await {
                 Ok(pixels) => {
                     let s = shared.borrow();
                     let in_use = |key: &str| avatar_in_use(&s, key);
@@ -1833,7 +1839,10 @@ async fn rest_loop(
                     drop(s);
                     shared.borrow_mut().dirty = true;
                 }
-                Err(Fail::RateLimited) => Timer::after(RATE_LIMIT_PAUSE).await,
+                Err(Fail::RateLimited) => {
+                    drop(decoder);
+                    Timer::after(RATE_LIMIT_PAUSE).await;
+                }
                 Err(_) => icons.borrow_mut().mark_failed(&request.key),
             }
             continue;
@@ -1875,7 +1884,8 @@ async fn rest_loop(
                 .filter(|_| c.has_spare(|key| image_in_use(&s, key)))
         };
         if let Some((request, url)) = thumb_job {
-            match noinline(fetch_icon(net, bufs, last, cookie, &request, &url, png)).await {
+            let mut decoder = png.borrow_mut();
+            match noinline(fetch_icon(net, bufs, last, cookie, &request, &url, &mut decoder)).await {
                 Ok(pixels) => {
                     let s = shared.borrow();
                     let in_use = |key: &str| image_in_use(&s, key);
@@ -1889,7 +1899,10 @@ async fn rest_loop(
                     drop(s);
                     shared.borrow_mut().dirty = true;
                 }
-                Err(Fail::RateLimited) => Timer::after(RATE_LIMIT_PAUSE).await,
+                Err(Fail::RateLimited) => {
+                    drop(decoder);
+                    Timer::after(RATE_LIMIT_PAUSE).await;
+                }
                 Err(_) => icons.borrow_mut().mark_failed(&request.key),
             }
             continue;
@@ -2071,6 +2084,7 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
     s.favorites = fresh;
     api::sort_online(&mut s.friends);
     s.loaded = true;
+    trace!("avatar sources={}", s.friends.iter().filter(|f| !f.icon.is_empty()).count());
     trace!("sync favorites={} online={} clock={} last_login={} heap={}", s.favorites.ids.len(), s.friends.len(), clock_now().is_some(), s.my_last_login != 0, pico2w_300yen_lcd::heap::used());
     Ok(())
 }
@@ -2149,19 +2163,22 @@ async fn fetch_icon<'p>(
 // 画面
 // ============================================================
 
-async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &RefCell<IconCache>, sd: &SdVolumeManager) -> core::convert::Infallible {
+async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &RefCell<IconCache>, sd: &SdVolumeManager, png: &RefCell<&mut PngIcon>) -> core::convert::Infallible {
     let mut page = 0usize;
     let mut next_flip = Instant::now() + PAGE_EVERY;
     let mut next_redraw = Instant::now() + REDRAW_EVERY;
     // 今出しているログインの札を出し始めた時刻
     let mut notice_since: Option<Instant> = None;
     let mut popup_drawn = false;
+    let mut frames = 0u32;
+    let mut next_frame = Instant::now();
     let mut showing_loading = false;
     // 最後に描いた時計の分 (変わったら描き直す)
     let mut drawn_minute: Option<(u8, u8)> = None;
     loop {
         if notice_since.is_some() {
-            Timer::after(ANIM_FRAME).await;
+            Timer::at(next_frame).await;
+            next_frame = Instant::now() + ANIM_FRAME;
         } else {
             Timer::after_millis(200).await;
         }
@@ -2196,11 +2213,16 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                     if !s.notices.is_empty() {
                         s.notices.remove(0);
                     }
+                    trace!("popup frames={}", frames);
                     notice_since = None;
                     notice_changed = true;
                     next_flip = now + PAGE_EVERY;
                 }
                 if notice_since.is_none() && !s.notices.is_empty() {
+                    let Ok(mut work) = png.try_borrow_mut() else { continue };
+                    work.popup_buffer().fill(0);
+                    frames = 0;
+                    popup_drawn = false;
                     notice_since = Some(now);
                     notice_changed = true;
                 }
@@ -2225,7 +2247,17 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                     let ms = now.saturating_duration_since(t).as_millis().min(u64::from(u32::MAX)) as u32;
                     s.notices.first().map(|(id, kind)| (id.clone(), *kind, ms))
                 });
-                page = draw_friends(&mut frame(display), &s, &icons.borrow(), sd, page, notice.as_ref());
+                let mut work = notice.as_ref().map(|_| png.borrow_mut());
+                let buffer = work.as_mut().map(|p| p.popup_buffer());
+                page = draw_friends(&mut frame(display), &s, &icons.borrow(), sd, page, notice.as_ref(), buffer);
+                if notice.is_some() {
+                    if frames == 0 {
+                        // Start the animation after the one-time SD reads.
+                        notice_since = Some(Instant::now());
+                        next_frame = Instant::now() + ANIM_FRAME;
+                    }
+                    frames += 1;
+                }
             }
         }
         display.present().await;
@@ -2238,7 +2270,7 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
 
 /// 6 人ずつの画面 (案C) を描く。描いたページ (ページ数で丸めたもの) を返す
 #[inline(never)]
-fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, sd: &SdVolumeManager, page: usize, notice: Option<&(UserId, NoticeKind, u32)>) -> usize {
+fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, sd: &SdVolumeManager, page: usize, notice: Option<&(UserId, NoticeKind, u32)>, mut buffer: Option<&mut [u8; 32768]>) -> usize {
     let now = now_s();
     let minutes = |t: u32| (t != 0).then(|| (now.saturating_sub(t) / 60).min(u32::from(u16::MAX)) as u16);
     let my_instance = s.my_instance();
@@ -2306,25 +2338,34 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, sd: &SdVolumeM
     let index = |url: &str| api::icon_request(url).and_then(|r| icons.index(&r.key));
     let mut avatars = 0;
     let mut thumbs = 0;
+    let moving = notice.is_some_and(|(_, _, ms)| !clean::popup_stationary(*ms));
     let mut draw = |i: usize, popup: Option<(&NoticeKind, u32)>| {
         let fr = &s.friends[i];
         let mut card = cards[i];
+        let tile = if popup.is_some() { clean::GRID6_PER_PAGE } else { i % clean::GRID6_PER_PAGE };
+        let mut load = |idx, world, out: &mut [u16; 1600]| {
+            if let Some(buf) = buffer.as_deref_mut() {
+                clean::popup_image(buf, tile, world, idx, out, |dest| {
+                    icons.load(sd, idx, dest).is_some()
+                }).is_some()
+            } else { icons.load(sd, idx, out).is_some() }
+        };
         if let Some(idx) = index(&fr.icon)
-            && let Some(px) = icons.load(sd, idx, &mut avatar)
+            && load(idx, false, &mut avatar)
         {
-            card.icon = Some(IconRef { size: ICON_SIZE as u16, px });
+            card.icon = Some(IconRef { size: ICON_SIZE as u16, px: &avatar });
             avatars += 1;
         }
         if let Some(idx) = s.world(&fr.world).and_then(|w| index(&w.thumb))
-            && let Some(px) = icons.load(sd, idx, &mut background)
+            && load(idx, true, &mut background)
         {
-            card.world_icon = Some(IconRef { size: ICON_SIZE as u16, px });
+            card.world_icon = Some(IconRef { size: ICON_SIZE as u16, px: &background });
             thumbs += 1;
         }
         if let Some((kind, ms)) = popup {
             clean::draw_login_popup(f, &card, *kind, ms);
         } else {
-            clean::draw_grid6_cell(f, i % clean::GRID6_PER_PAGE, &card, true);
+            clean::draw_grid6_cell(f, i % clean::GRID6_PER_PAGE, &card, true, moving);
         }
     };
     let first = page * clean::GRID6_PER_PAGE;

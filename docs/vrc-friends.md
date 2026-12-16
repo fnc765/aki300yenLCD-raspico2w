@@ -14,7 +14,7 @@
 4. `wss://pipeline.vrchat.cloud/?authToken=…` (`GET /auth` の `token`) で friend-online / active / offline /
    location / update と、自分の居場所の `user-location` を受け、すぐ一覧に反映する。60 秒黙っていれば ping、さらに黙っていればつなぎ直す
    (5〜120 秒で倍々に待つ)。Wi-Fi が 30 秒戻らなければ Wi-Fi からやり直す。
-5. アイコン: `userIcon` → `profilePicOverrideThumbnail` → `currentAvatarThumbnailImageUrl` の順に選び、
+5. アイコンは `iconUrl` (旧 `userIcon`) → `profilePicOverrideThumbnail` → `currentAvatarImageUrl` (旧 `currentAvatarThumbnailImageUrl`) の順に選ぶ。
    `api.vrchat.cloud` の画像は `/image/file_…/<版>/128` を取る (リダイレクトは 3 回まで。クッキーは
    `api.vrchat.cloud` にだけ送る)。PNG を 40×40 に縮め、data 区画のセクタ 1〜(最後-1)、または SD にキャッシュする
    (1 枠 3328 B、最大 64 枠、古いものから上書き)。PNG 以外 (JPEG など) は頭文字の丸になる。
@@ -39,7 +39,7 @@
      `src/font/noto.rs`、表は `fonts/noto-sans-cjk/`)。通知の名前の漢字は大きな表に無いので、本文の字を拡大して描く。
    - フレンドがゲームに入る (friend-online) か Web でオンラインになると、スマホの通知のような角の丸い札を 6 秒出し
      (`clean::draw_login_popup`)、10 分間名前を黄色にする。札は下の画面を少し暗くして上から降りてきて止まり、
-     最後は上へ戻る (その間は約 30 fps で描き直し、ページは送らない)。中身は左にアイコン、右に大きな名前と「いま」、
+     最後は上へ戻る (移動中は 33 ms 間隔を目標に描き直し、ページは送らない)。中身は左にアイコン、右に大きな名前と「いま」、
      その下に「ログインしたよ」と居場所と人数。札の地は暗い色に、そのワールドの絵を滑らかに伸ばしてうっすら混ぜたもの。
      ボタンを短く押すと閉じる。起動直後の一覧の人には出さない。
 
@@ -74,6 +74,8 @@ Wi-Fi の再接続、通信エラー、429 では保存を消さない。ログ�
 data 区画がなければ SD のルートに `VRCIMG.BIN` を自動作成する。アイコンとワールドの背景は
 40×40 の RGB565 で、見出し込み 3,328 B × 最大 64 枠 (208 KiB)。起動時に CRC を確認して使える画像を再利用する。
 描画中は 1 人分ずつ読み、次のマスで同じバッファを使う。画像がない間や取得に失敗したときは頭文字と無地の背景になる。
+通知中は REST の次の処理を待たせ、PNG 展開用の 32 KiB を再利用する。最大 7 人分のアイコンと背景の中央 16 行を保持し、
+同じ画像を毎フレーム SD から読み直さない。移動中は背景を最近傍で拡大し、静止時に通常の補間と影を戻す。
 画像だけを消すには、電源を切ってから `VRCIMG.BIN` を削除する。Cookie や証明書のファイルはそのままでよい。
 
 USB ログの `image cache slots` は使用可能な枠数、`cached` は起動時に読めた枚数。
@@ -93,18 +95,18 @@ USB ログの `image cache slots` は使用可能な枠数、`cached` は起動�
 ## RAM
 
 フレームバッファ 2 面で 225 KB。PNG の展開 55 KB、REST と pipeline の TLS バッファが各 30 KB 強、一覧 25 KB ほど。
-お気に入りの ID は 64 bit のハッシュで持つ (`api::user_key`)。ワールド (22 件、サムネイルの URL 付き) とインスタンスの表 (12 件) を足して、S12 版ではスタックに 50,764 B 残る
+お気に入りの ID は 64 bit のハッシュで持つ (`api::user_key`)。ワールド (22 件、サムネイルの URL 付き) とインスタンスの表 (12 件) を足して、S12 版ではスタックに 50,704 B 残る
 (`llvm-size -A` で確かめる)。
 
 スタック: 大きな future (各ループ、TLS を含む呼び出し) は `noinline` で包み、poll のフレームを重ねない。
-`scripts/stack-report.py` の最深経路は S12 版で割り込み等を含めて 38,456 B (推定余裕 12,308 B。10 KB を割らないこと)。包む前は 57 KB で溢れ、実機は
+`scripts/stack-report.py` の最深経路は S12 版で割り込み等を含めて 38,528 B (推定余裕 12,176 B。10 KB を割らないこと)。包む前は 57 KB で溢れ、実機は
 「ログインを確かめてる…」のまま固まった。MSPLIM を設定し、panic / HardFault / スタック溢れは記録してリセットする。
 次の起動の最初の画面に「前回止まって再起動した」と理由を 5 秒出す。
 
 ## フラッシュ (プログラム)
 
-1 スロット 1,920 KiB のうち約 1,808 KiB (S12 版の `llvm-size` で 1,851,020 B)。字の表が約 480 KB
-(東雲 218 KB の代わり)。残りは約 112 KiB。
+1 スロット 1,920 KiB のうち約 1,815 KiB (S12 版の `llvm-size` で 1,858,784 B)。字の表が約 480 KB
+(東雲 218 KB の代わり)。残りは約 105 KiB。
 
 ## ファイル
 
@@ -202,10 +204,11 @@ S12 の data 区画なし構成では、初回承認で `login saved to SD` が�
 `saved login=true` → `auth/user` の HTTP 200 → pipeline の HTTP 101 → 一覧同期を確認した。
 このとき `device/code` は発行されない。人数を取得できた場合は `instance count available=true` が出る。
 
+S12 でアイコンとワールドの PNG 取得、SD 保存、再起動後の再利用、描画件数を USB で確認した。
+`avatar sources` は一覧から画像 URL を取得できた人数、`popup frames` は静止時も含めた通知の描画回数。
+
 ## まだ確かめていないこと
 
-- アイコンの取得 (リダイレクト先が TLS 1.3 で話せるか、画像が PNG で来るか) は実機で確かめる。
-- ワールドのサムネイルが `/image/…/128` で PNG として来るか (来なければ無地のまま)。
 - 自分の居場所: `GET /auth/user` の `presence` と pipeline の `user-location` の中身 (VRCX の説明に合わせただけ)。
   見出しには出さないが、同じインスタンスのフレンドの水色の印に使う。
 - `last_login` が、この端末の API の呼び出しでは変わらず、ゲームやサイトにログインしたときだけ変わるか。

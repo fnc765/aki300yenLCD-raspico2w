@@ -729,8 +729,13 @@ fn clean_previews() {
         // 札が出る前の 0.5 秒 → 知らせ → 引っ込んだ後の 0.5 秒
         for ms in (0..clean::POPUP_MS + 1000).step_by(33) {
             let mut data = new_frame();
-            clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &h, &c, 0);
-            if (500..500 + clean::POPUP_MS).contains(&ms) {
+            let active = (500..500 + clean::POPUP_MS).contains(&ms);
+            let moving = active && !clean::popup_stationary(ms - 500);
+            clean::begin_grid(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &h, &c, 0, false);
+            for (i, card) in c.iter().take(clean::GRID6_PER_PAGE).enumerate() {
+                clean::draw_grid6_cell(&mut Frame(&mut data), i, card, true, moving);
+            }
+            if active {
                 clean::draw_login_popup(&mut Frame(&mut data), &who, NoticeKind::Online, ms - 500);
             }
             save_ppm_in(&dir, &format!("f{n:04}"), &data);
@@ -922,7 +927,7 @@ fn streamed_tiles_show_both_images_and_reuse_the_same_buffers() {
         let mut tile = *card;
         tile.icon = Some(IconRef { size: 40, px: &icon });
         tile.world_icon = Some(IconRef { size: 40, px: &world });
-        clean::draw_grid6_cell(&mut Frame(&mut actual), i, &tile, true);
+        clean::draw_grid6_cell(&mut Frame(&mut actual), i, &tile, true, false);
     }
     let mut expected = new_frame();
     for c in &mut cards {
@@ -936,4 +941,46 @@ fn streamed_tiles_show_both_images_and_reuse_the_same_buffers() {
         assert_eq!(actual[start + 19 * WIDTH as usize + 17], 0xf800);
         assert_ne!(actual[start + 2 * WIDTH as usize + 29] & 0x07e0, 0);
     }
+}
+
+#[test]
+fn animated_notice_reuses_pixels_without_sd_and_matches_uncropped_images() {
+    let mut work = [0; 32768];
+    let pixels = fake_world(40, 3);
+    let mut full = [0; 1600];
+    full.copy_from_slice(&pixels);
+    let mut cached = [0; 1600];
+    for tile in 0..=6 {
+        for world in [false, true] {
+            let idx = tile * 2 + usize::from(world);
+            clean::popup_image(&mut work, tile, world, idx, &mut cached, |dst| {
+                dst.copy_from_slice(&full);
+                true
+            }).unwrap();
+        }
+    }
+    for tile in 0..=6 {
+        for world in [false, true] {
+            let idx = tile * 2 + usize::from(world);
+            cached.fill(0);
+            clean::popup_image(&mut work, tile, world, idx, &mut cached, |_| panic!("repeat SD read")).unwrap();
+            if !world { assert_eq!(cached, full); }
+            let render = |px: &[u16], ms| {
+                let mut frame = new_frame();
+                let card = Card { name: "TEST", world_icon: Some(IconRef { size: 40, px }), ..Default::default() };
+                if tile == 6 {
+                    clean::draw_login_popup(&mut Frame(&mut frame), &card, NoticeKind::Online, ms);
+                } else {
+                    clean::draw_grid6_cell(&mut Frame(&mut frame), tile, &card, true, !clean::popup_stationary(ms));
+                }
+                frame
+            };
+            for ms in [130, 400, 5800] {
+                assert!(render(&cached, ms) == render(&full, ms));
+            }
+        }
+    }
+    assert!(clean::popup_stationary(380));
+    assert!(clean::popup_stationary(5700));
+    assert!(!clean::popup_stationary(5701));
 }

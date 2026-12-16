@@ -678,16 +678,20 @@ impl UserFields {
                 copy_str(&mut n, value);
                 self.note = Some(n);
             }
-            "userIcon" => {
-                copy_str(&mut self.user_icon, value);
+            "iconUrl" | "userIcon" => {
+                if value.starts_with("https://") || self.user_icon.is_empty() {
+                    copy_str(&mut self.user_icon, value);
+                }
                 self.has_images = true;
             }
             "profilePicOverrideThumbnail" => {
                 copy_str(&mut self.profile_thumb, value);
                 self.has_images = true;
             }
-            "currentAvatarThumbnailImageUrl" => {
-                copy_str(&mut self.avatar_thumb, value);
+            "currentAvatarImageUrl" | "currentAvatarThumbnailImageUrl" => {
+                if value.starts_with("https://") || self.avatar_thumb.is_empty() {
+                    copy_str(&mut self.avatar_thumb, value);
+                }
                 self.has_images = true;
             }
             _ => {}

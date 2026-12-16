@@ -132,6 +132,12 @@ impl PngIcon {
         }
     }
 
+    /// PNG decoding and popup animation never overlap. Reuse the inflater window
+    /// for the visible tiles and the notification, then reset before decoding.
+    pub fn popup_buffer(&mut self) -> &mut [u8; WINDOW] {
+        &mut self.window
+    }
+
     /// 次の画像の前に呼ぶ
     pub fn reset(&mut self) {
         self.inflate.init();

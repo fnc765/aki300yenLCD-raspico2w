@@ -163,7 +163,8 @@ impl IconCache {
     pub fn load<'a>(&self, sd: &SdVolumeManager, i: usize, out: &'a mut [u16; ICON_PIXELS]) -> Option<&'a [u16]> {
         let slot = self.slots.get(i)?.as_ref()?;
         if self.first != 0 {
-            return Some(self.pixels(i));
+            out.copy_from_slice(self.pixels(i));
+            return Some(out);
         }
         set_fast(sd, true);
         let result = with_deadline(1500, || {

@@ -393,6 +393,7 @@ fn make_png(w: usize, h: usize, color: u8, depth: u8, px: impl Fn(usize, usize) 
 
 fn decode_png(png: &[u8], chunk: usize) -> Result<Vec<u16>, PngError> {
     let mut d = Box::new(PngIcon::new());
+    d.popup_buffer().fill(0xa5); // 前の通知の画素が残っている状態
     d.reset();
     for part in png.chunks(chunk) {
         d.feed(part)?;
@@ -625,4 +626,23 @@ fn truncated_location_never_becomes_an_instance_request() {
         reader.on_event(&event, &favorites, &mut online);
         assert!(reader.take_location().is_none());
     }
+}
+
+#[test]
+fn friend_list_uses_icon_url_then_current_avatar_image() {
+    let mut favorites = Favorites::default();
+    favorites.insert("usr_a");
+    favorites.insert("usr_b");
+    let mut reader = FriendsReader::default();
+    let mut online = heapless::Vec::new();
+    let mut scanner = Scanner::new();
+    let json = br#"[{"id":"usr_a","iconUrl":"https://api.vrchat.cloud/api/1/file/file_a/3/file",
+                     "userIcon":"","currentAvatarImageUrl":"https://api.vrchat.cloud/api/1/file/file_c/2/file"},
+                    {"id":"usr_b","currentAvatarImageUrl":"https://api.vrchat.cloud/api/1/file/file_b/5/file",
+                     "iconUrl":"","currentAvatarThumbnailImageUrl":""}]"#;
+    for chunk in json.chunks(7) {
+        scanner.feed(chunk, |e| reader.on_event(&e, &favorites, &mut online));
+    }
+    assert_eq!(icon_request(&online[0].icon).unwrap().api_path.as_deref(), Some("/image/file_a/3/128"));
+    assert_eq!(icon_request(&online[1].icon).unwrap().api_path.as_deref(), Some("/image/file_b/5/128"));
 }

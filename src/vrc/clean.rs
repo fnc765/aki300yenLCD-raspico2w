@@ -288,7 +288,20 @@ fn small_right_shadow(f: &mut Frame<'_>, s: &str, right: i32, y: i32, c: u16) ->
     small_right(f, s, right, y, c)
 }
 
-pub fn draw_grid6_cell(f: &mut Frame<'_>, i: usize, c: &Card<'_>, thumbs: bool) {
+// 移動中だけ 40px の画像を最近傍で拡大。色合成は元の行に対して行う。
+fn motion_row<const W: usize>(dst: &mut [u16], icon: &IconRef<'_>, row: i32, height: i32, base: u16, alpha: u32) {
+    let sy = 20 + ((2 * row + 1 - height) * 20).div_euclid(W as i32);
+    let start = sy as usize * 40;
+    let mut colors = [0u16; 40];
+    for (d, &p) in colors.iter_mut().zip(&icon.px[start..start + 40]) {
+        *d = blend(base, p, alpha);
+    }
+    for (x, d) in dst.iter_mut().enumerate() {
+        *d = colors[(2 * x + 1) * 20 / W];
+    }
+}
+
+pub fn draw_grid6_cell(f: &mut Frame<'_>, i: usize, c: &Card<'_>, thumbs: bool, moving: bool) {
     const CW: i32 = 133;
     const CH: i32 = 39;
     const D: i32 = 25;
@@ -296,7 +309,14 @@ pub fn draw_grid6_cell(f: &mut Frame<'_>, i: usize, c: &Card<'_>, thumbs: bool) 
     let y = HEAD_H + 1 + (i as i32 / 3) * (CH + 1);
     let pictured = thumbs && c.world_icon.is_some();
     if let (true, Some(icon)) = (thumbs, c.world_icon.as_ref()) {
-        thumb_backdrop(f, x, y, CW, CH, icon, 13);
+        if moving && icon.size == 40 {
+            for row in 0..CH {
+                let start = ((y + row) * WIDTH + x) as usize;
+                motion_row::<{CW as usize}>(&mut f.0[start..start + CW.min(WIDTH - x) as usize], icon, row, CH, BG, 13);
+            }
+        } else {
+            thumb_backdrop(f, x, y, CW, CH, icon, 13);
+        }
     }
     if c.with_me {
         with_me_bar(f, x + 1, y + 4, CH - 8);
@@ -350,7 +370,7 @@ pub fn draw_with_offline(f: &mut Frame<'_>, layout: CleanLayout, h: &Head<'_>, c
         }
     } else {
         for (i, c) in cards.iter().skip(page * GRID6_PER_PAGE).take(GRID6_PER_PAGE).enumerate() {
-            draw_grid6_cell(f, i, c, matches!(layout, CleanLayout::Grid6Thumb));
+            draw_grid6_cell(f, i, c, matches!(layout, CleanLayout::Grid6Thumb), false);
         }
     }
 }
@@ -372,6 +392,33 @@ pub fn begin_grid(f: &mut Frame<'_>, layout: CleanLayout, h: &Head<'_>, cards: &
 // ============================================================
 // ログインの知らせ: スマホの通知のように、角の丸い札が上から降りてくる
 // ============================================================
+
+/// Each tile needs a full avatar and only the center strip of the world image.
+/// The grid and popup both sample fewer than 16 of the 40 source rows.
+pub fn popup_image<'a>(
+    buffer: &mut [u8; 32768], tile: usize, world: bool, slot: usize,
+    out: &'a mut [u16; 1600], load: impl FnOnce(&mut [u16; 1600]) -> bool,
+) -> Option<&'a [u16]> {
+    const AVATAR: usize = 40 * 40 * 2 + 1;
+    const STRIP: usize = 40 * 16 * 2 + 1;
+    const _: () = assert!((GRID6_PER_PAGE + 1) * (AVATAR + STRIP) <= 32768);
+    let offset = tile * (AVATAR + STRIP) + if world { AVATAR } else { 0 };
+    let len = if world { STRIP } else { AVATAR };
+    let (tag, bytes) = buffer[offset..offset + len].split_first_mut()?;
+    let rows = if world { 12 * 40..28 * 40 } else { 0..1600 };
+    if usize::from(*tag) == slot + 1 {
+        for (pixel, pair) in out[rows].iter_mut().zip(bytes.chunks_exact(2)) {
+            *pixel = u16::from_le_bytes([pair[0], pair[1]]);
+        }
+    } else {
+        if !load(out) { return None; }
+        for (pair, pixel) in bytes.chunks_exact_mut(2).zip(&out[rows]) {
+            pair.copy_from_slice(&pixel.to_le_bytes());
+        }
+        *tag = (slot + 1) as u8;
+    }
+    Some(out)
+}
 
 /// 札を出しておく時間 (ms)。この間、経過時間を変えながら [`draw_login_popup`] を描き続ける
 pub const POPUP_MS: u32 = 6000;
@@ -478,6 +525,9 @@ fn soft_shadow(f: &mut Frame<'_>, x: i32, y: i32) {
     let (sy, sx) = (y + DROP, x);
     for py in (sy - SPREAD).max(0)..(sy + PH + SPREAD).min(HEIGHT) {
         for px in (sx - SPREAD).max(0)..(sx + PW + SPREAD).min(WIDTH) {
+            if (x + PR..x + PW - PR).contains(&px) && (y + 1..y + PH - 1).contains(&py) {
+                continue;
+            }
             let d = rounded_distance(px, py, sx, sy, PW, PH, PR);
             // 縁の内側 1 px から外へ SPREAD px で消える。濃さは最大 14/32
             let a = (SPREAD * 16 - d.max(-16)) * 14 / (SPREAD * 16 + 16);
@@ -539,8 +589,33 @@ pub fn draw_login_popup(f: &mut Frame<'_>, who: &Card<'_>, kind: NoticeKind, ms:
     }
 
     // 3) 影と札
-    soft_shadow(f, PX, y);
-    glass_card(f, PX, y, who.world_icon.as_ref());
+    if popup_stationary(ms) {
+        soft_shadow(f, PX, y);
+        glass_card(f, PX, y, who.world_icon.as_ref());
+    } else {
+        // 移動中は四隅だけ距離を計算し、止まったら影と線形補間を戻す。
+        for py in y.max(0)..(y + PH).min(HEIGHT) {
+            let start = (py * WIDTH + PX) as usize;
+            let dst = &mut f.0[start..start + PW as usize];
+            let mut inset = 0;
+            while inset < PR && rounded_distance(PX + inset, py, PX, y, PW, PH, PR) > 0 {
+                inset += 1;
+            }
+            let n = inset as usize;
+            let mut row = [GLASS; PW as usize];
+            if let Some(icon) = who.world_icon.as_ref().filter(|i| i.size == 40) {
+                motion_row::<{PW as usize}>(&mut row, icon, py - y, PH, GLASS, PICTURE_ALPHA);
+            }
+            let end = PW as usize - n;
+            dst[n..end].copy_from_slice(&row[n..end]);
+            if py == y || py == y + PH - 1 {
+                dst[n..end].fill(RIM);
+            } else {
+                dst[n] = RIM;
+                dst[end - 1] = RIM;
+            }
+        }
+    }
 
     // 4) アイコン (輪の色はいまの状態)
     let ax = PX + 12;
