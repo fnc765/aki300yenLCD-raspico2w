@@ -9,12 +9,14 @@
 //! - `screen`: 画面 (純粋、ホストで見本の画像を作る)
 //! - `design`: 常時表示版の画面 (アイコン付き、3 案)
 //! - `layouts`: 次の画面の案 (居場所と人数、移ってからの時間、ログイン通知)
+//! - `clean`: 次の画面の案を飾りなしで読みやすくしたもの
 //! - `pop`: その案をにぎやかな見た目 (ピンクの地、白いフチのカード、紙吹雪) にしたもの
 //! - `store`: フラッシュに置くログインとアイコンの形 (`flash_store` が読み書きする、ファームだけ)
 //! - `ws` / `pipeline`: WebSocket と、そこに届くフレンドのお知らせ
 //! - `png`: アイコンの PNG を少しずつ読んで縮める
 
 pub mod api;
+pub mod clean;
 pub mod design;
 pub mod flash_store;
 pub mod json_scan;

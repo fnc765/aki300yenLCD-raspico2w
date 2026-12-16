@@ -715,3 +715,41 @@ fn pop_previews() {
     pop::draw(&mut Frame(&mut data), PopLayout::Cards, &h, &[], 0, 0);
     save_ppm("pop_empty", &data);
 }
+
+// ------------------------------------------------------------
+// 飾りなしの案 (`vrc::clean`)
+// ------------------------------------------------------------
+
+use crate::vrc::clean::{self, CleanLayout};
+
+#[test]
+fn clean_renders_every_page_without_panicking() {
+    let s = next_samples();
+    let c = next_cards(&s);
+    for take in [0usize, 1, 3, 9] {
+        for l in CleanLayout::ALL {
+            for page in 0..clean::pages(l, &c[..take], 1) + 1 {
+                let mut data = new_frame();
+                clean::draw(&mut Frame(&mut data), l, &next_head(), &c[..take], page);
+            }
+        }
+    }
+}
+
+#[test]
+fn clean_previews() {
+    let s = next_samples();
+    let c = next_cards(&s);
+    let h = next_head();
+    for (l, name) in [(CleanLayout::Grid, "1_grid"), (CleanLayout::Table, "2_table"), (CleanLayout::Worlds, "3_worlds")] {
+        for page in 0..2 {
+            let mut data = new_frame();
+            clean::draw(&mut Frame(&mut data), l, &h, &c, page);
+            save_ppm(&format!("clean_{name}_{page}"), &data);
+        }
+    }
+    let mut data = new_frame();
+    clean::draw(&mut Frame(&mut data), CleanLayout::Grid, &h, &c, 0);
+    layouts::draw_banner(&mut Frame(&mut data), &c[3], NoticeKind::Online);
+    save_ppm("clean_notice_banner", &data);
+}
