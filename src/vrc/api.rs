@@ -615,12 +615,12 @@ impl FriendsReader {
                 self.location_ready = false;
                 self.user = UserFields::default();
             }
-            Event::Str { depth: 2, key, value, .. } => match key {
+            Event::Str { depth: 2, key, value, truncated } => match key {
                 "id" => copy_str(&mut self.current.id, value),
                 "location" => {
                     set_location(&mut self.current, value);
                     self.location.clear();
-                    if instance_location(value).is_some() {
+                    if !truncated && instance_location(value).is_some() {
                         let _ = self.location.push_str(value);
                     }
                 }

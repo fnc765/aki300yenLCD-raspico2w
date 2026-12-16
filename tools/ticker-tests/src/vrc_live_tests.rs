@@ -608,3 +608,21 @@ fn instance_requests_follow_complete_favorites_in_any_field_order() {
     }
     assert_eq!(locations, ["wrld_x:1", "wrld_y:3"]);
 }
+
+#[test]
+fn truncated_location_never_becomes_an_instance_request() {
+    use crate::vrc::json_scan::{Event, Kind};
+    let mut favorites = Favorites::default();
+    favorites.insert("usr_a");
+    let mut reader = FriendsReader::default();
+    let mut online = heapless::Vec::new();
+    for event in [
+        Event::Start { kind: Kind::Object, depth: 2, key: "" },
+        Event::Str { depth: 2, key: "id", value: "usr_a", truncated: false },
+        Event::Str { depth: 2, key: "location", value: "wrld_x:1", truncated: true },
+        Event::End { kind: Kind::Object, depth: 2 },
+    ] {
+        reader.on_event(&event, &favorites, &mut online);
+        assert!(reader.take_location().is_none());
+    }
+}
