@@ -10,7 +10,11 @@
 //! 4. pipeline (`wss://pipeline.vrchat.cloud/?authToken=…`) で出入り・居場所・状態の変化をすぐ受ける
 //! 5. アイコンは `/image/file_…/<版>/128` を取り、PNG を 40 px に縮めて data 区画にキャッシュする。
 //!    ワールド名は `/worlds/{id}` を少しずつ読む
-//! 6. 画面はタイル (6 人ずつ、8 秒ごとにページを送る)
+//! 6. 画面は 3×2 の 6 人ずつ (8 秒ごとにページを送る)。各枠の背景はその人がいるワールドの絵を暗くしたもの。
+//!    見出しに自分の居場所 (人数、移ってからの時間)、各枠に名前・ワールド・移ってからの時間・インスタンスの人数。
+//!    ログインした人は数秒だけ見出しに知らせ、しばらく名前を NEW の色にする
+//! 7. インスタンスの人数は `/instances/{location}` を数分ごとに読む。自分の居場所は `GET /auth/user` と
+//!    pipeline の `user-location` から
 //!
 //! S12 以降の基板 (`--features board-s12`) では GP7 のボタン: 短く押すと次のページ、3 秒押すとログアウト
 //! (このログインを無効にしてフラッシュから消し、QR に戻る)。
@@ -48,10 +52,12 @@ use pico2w_300yen_lcd::ota::slot::OtaFlash;
 use pico2w_300yen_lcd::sdcard::init_sd;
 use pico2w_300yen_lcd::usb_reset::build_usb_device;
 use pico2w_300yen_lcd::vrc::api::{
-    self, DeviceCode, DeviceStatus, ErrorReader, Favorites, FavoritesReader, FriendsReader, ONLINE_MAX, OnlineFriend, StatusReader,
-    TopString, WorldId, WorldName,
+    self, DeviceCode, DeviceStatus, ErrorReader, Favorites, FavoritesReader, FriendsReader, InstanceReader, Location,
+    MyLocationReader, ONLINE_MAX, OnlineFriend, StatusReader, TopString, UserId, WorldId, WorldName,
 };
-use pico2w_300yen_lcd::vrc::design::{self, Card, Design, Header, IconRef, Link};
+use pico2w_300yen_lcd::vrc::clean::{self, CleanLayout};
+use pico2w_300yen_lcd::vrc::design::{Card, IconRef, Link};
+use pico2w_300yen_lcd::vrc::layouts::{self, Head, MePlace, NoticeKind};
 use pico2w_300yen_lcd::vrc::flash_store::{self, DataArea, IconCache};
 use pico2w_300yen_lcd::vrc::json_scan::{Event, Scanner};
 use pico2w_300yen_lcd::vrc::pipeline::{self, EventKind, FriendEvent};
@@ -189,6 +195,18 @@ const FRIENDS_PAGES_MAX: u16 = 20;
 const DHCP_TIMEOUT: Duration = Duration::from_secs(20);
 /// ワールド名のキャッシュ
 const WORLDS_MAX: usize = 24;
+/// 人数を覚えるインスタンスの数
+const INSTANCES_MAX: usize = 12;
+/// インスタンスの人数を読み直す間隔
+const INSTANCE_EVERY: Duration = Duration::from_secs(3 * 60);
+/// ログインを見出しに出す時間
+const NOTICE_FOR: Duration = Duration::from_secs(6);
+/// ログインしてからこれだけの間、名前を NEW の色にする (秒)
+const FRESH_SECS: u32 = 10 * 60;
+/// 画面の時間 (分) を進めるため、変化がなくてもこの間隔で描き直す
+const REDRAW_EVERY: Duration = Duration::from_secs(30);
+/// 画面の形 (3×2、背景にワールドの絵)
+const LAYOUT: CleanLayout = CleanLayout::Grid6Thumb;
 
 const HEAP_SIZE: usize = 16 * 1024;
 static mut HEAP_MEM: [MaybeUninit<u8>; HEAP_SIZE] = [MaybeUninit::uninit(); HEAP_SIZE];
@@ -274,11 +292,39 @@ struct WsBufs {
 // 共有の状態 (1 つのタスクの中の select で、await をまたいで借りない)
 // ============================================================
 
+/// 覚えているワールド
+struct World {
+    id: WorldId,
+    name: WorldName,
+    /// サムネイルの URL (無ければ空。`…/image/file_<uuid>/<版>/256` で 90 文字ほど。収まらなければ持たない)
+    thumb: ThumbUrl,
+    /// `/worlds/{id}` を読んだ (pipeline で名前だけ分かったときは false)
+    checked: bool,
+}
+
+type ThumbUrl = String<104>;
+
+/// 人数を覚えているインスタンス
+struct Instance {
+    key: u32,
+    location: Location,
+    users: Option<(u16, u16)>,
+    /// 最後に読んだ時刻 (None はまだ)
+    checked: Option<Instant>,
+}
+
 struct Shared {
     me: api::Name,
     favorites: Favorites,
     friends: Vec<OnlineFriend, ONLINE_MAX>,
-    worlds: Vec<(WorldId, WorldName), WORLDS_MAX>,
+    worlds: Vec<World, WORLDS_MAX>,
+    instances: Vec<Instance, INSTANCES_MAX>,
+    /// 自分の居場所 (`location` の文字列。分からなければ空)
+    my_location: Location,
+    /// 自分が今の居場所に移った時刻 ([`now_s`]。0 = 見ていない)
+    my_moved_at: u32,
+    /// 見出しに出す知らせ (先頭から順に)
+    notices: Vec<(UserId, NoticeKind), 4>,
     /// 名前を取れなかった / 覚えきれなかったワールド (次の読み直しまで取りに行かない)
     worlds_failed: Vec<u32, 32>,
     link: Link,
@@ -298,6 +344,10 @@ impl Shared {
             favorites: Favorites { ids: Vec::new(), per_group: [0; api::FAVORITE_GROUPS], dropped: 0 },
             friends: Vec::new(),
             worlds: Vec::new(),
+            instances: Vec::new(),
+            my_location: String::new(),
+            my_moved_at: 0,
+            notices: Vec::new(),
             worlds_failed: Vec::new(),
             link: Link::Syncing,
             loaded: false,
@@ -312,6 +362,7 @@ impl Shared {
         self.me.clear();
         let _ = self.me.push_str(me);
         self.friends.clear();
+        self.notices.clear();
         self.link = Link::Syncing;
         self.loaded = false;
         self.syncing = false;
@@ -319,32 +370,101 @@ impl Shared {
         self.dirty = true;
     }
 
-    fn world_name(&self, id: &str) -> Option<&str> {
-        self.worlds.iter().find(|(w, _)| w.as_str() == id).map(|(_, n)| n.as_str())
+    fn world(&self, id: &str) -> Option<&World> {
+        self.worlds.iter().find(|w| w.id.as_str() == id)
     }
 
-    /// ワールド名を覚える。埋まっていれば誰もいないワールドを忘れる。
-    /// 全部に誰かいて覚えられなければ false (取り直しを繰り返さないよう、呼んだ側で控える)
-    fn add_world(&mut self, id: &str, name: &str) -> bool {
-        if id.is_empty() || self.world_name(id).is_some() {
+    fn world_name(&self, id: &str) -> Option<&str> {
+        self.world(id).map(|w| w.name.as_str())
+    }
+
+    /// 自分のいるワールド (分からなければ空)
+    fn my_world(&self) -> &str {
+        api::parse_location(&self.my_location).1.unwrap_or("")
+    }
+
+    /// 自分のインスタンスの鍵 (0 = 分からない / プライベート)
+    fn my_instance(&self) -> u32 {
+        api::instance_key(&self.my_location)
+    }
+
+    fn users_of(&self, key: u32) -> Option<(u16, u16)> {
+        if key == 0 {
+            return None;
+        }
+        self.instances.iter().find(|i| i.key == key).and_then(|i| i.users)
+    }
+
+    /// ワールドの名前とサムネイルを覚える (`checked` は `/worlds/{id}` を読んだとき)。
+    /// 埋まっていれば誰もいないワールドを忘れる。全部に誰かいて覚えられなければ false
+    /// (取り直しを繰り返さないよう、呼んだ側で控える)
+    fn add_world(&mut self, id: &str, name: &str, thumb: &str, checked: bool) -> bool {
+        if id.is_empty() {
+            return true;
+        }
+        if let Some(i) = self.worlds.iter().position(|w| w.id.as_str() == id) {
+            let w = &mut self.worlds[i];
+            if !thumb.is_empty() && w.thumb.is_empty() {
+                let _ = w.thumb.push_str(thumb);
+            }
+            w.checked |= checked;
             return true;
         }
         if self.worlds.is_full() {
             let friends = &self.friends;
-            match self.worlds.iter().position(|(w, _)| !friends.iter().any(|f| f.world == *w)) {
+            let mine = api::parse_location(&self.my_location).1.unwrap_or("");
+            match self.worlds.iter().position(|w| w.id.as_str() != mine && !friends.iter().any(|f| f.world == w.id)) {
                 Some(i) => {
                     self.worlds.remove(i);
                 }
                 None => return false,
             }
         }
-        let mut w = WorldId::new();
-        let mut n = WorldName::new();
-        let _ = w.push_str(id);
-        copy_trim(&mut n, name);
-        let _ = self.worlds.push((w, n));
+        let mut w = World { id: WorldId::new(), name: WorldName::new(), thumb: ThumbUrl::new(), checked };
+        let _ = w.id.push_str(id);
+        copy_trim(&mut w.name, name);
+        // 長すぎる URL は切ると壊れるので持たない (背景は無地になる)
+        let _ = w.thumb.push_str(thumb);
+        let _ = self.worlds.push(w);
         true
     }
+
+    /// ログインなどを見出しに出す (溜まっていれば古いものを捨てる)
+    fn push_notice(&mut self, id: &UserId, kind: NoticeKind) {
+        self.notices.retain(|(u, _)| u != id);
+        if self.notices.is_full() {
+            self.notices.remove(0);
+        }
+        let _ = self.notices.push((id.clone(), kind));
+    }
+
+    /// インスタンスの表から、だれもいなくなったものを外す
+    fn prune_instances(&mut self) {
+        let mine = api::instance_key(&self.my_location);
+        let friends = &self.friends;
+        self.instances.retain(|i| i.key == mine || friends.iter().any(|f| f.instance == i.key));
+    }
+
+    /// 居場所の文字列をインスタンスの表に入れる (人数を読みに行く先)。埋まっていれば入れない
+    fn note_instance(&mut self, location: &str) {
+        let Some(loc) = api::instance_location(location) else { return };
+        let key = api::instance_key(loc);
+        if self.instances.iter().any(|i| i.key == key) {
+            return;
+        }
+        if self.instances.is_full() {
+            self.prune_instances();
+        }
+        let mut l = Location::new();
+        if l.push_str(loc).is_ok() {
+            let _ = self.instances.push(Instance { key, location: l, users: None, checked: None });
+        }
+    }
+}
+
+/// 起動からの秒 + 1 (0 は「見ていない」に使う)
+fn now_s() -> u32 {
+    Instant::now().as_secs() as u32 + 1
 }
 
 fn copy_trim<const N: usize>(dst: &mut String<N>, src: &str) {
@@ -784,7 +904,12 @@ async fn main(spawner: Spawner) {
         draw_message(&mut frame(&mut display), TITLE, &["ログインを確かめてる…"], CYAN);
         display.present().await;
         let mut me = TopString::<64>::new("displayName");
-        let reply = call_api(&mut last, &net, rest, Method::GET, "/auth/user", None, Some(&cookie), |e| me.on_event(e)).await;
+        let mut my_location = MyLocationReader::default();
+        let reply = call_api(&mut last, &net, rest, Method::GET, "/auth/user", None, Some(&cookie), |e| {
+            me.on_event(e);
+            my_location.on_event(e);
+        })
+        .await;
         match reply {
             Ok(Reply { status: 200, .. }) => {}
             Ok(Reply { status: 401, .. }) => {
@@ -815,7 +940,14 @@ async fn main(spawner: Spawner) {
             _ => record.token.as_str().try_into().unwrap_or_default(),
         };
 
-        shared.borrow_mut().reset(&me_name);
+        {
+            let mut s = shared.borrow_mut();
+            s.reset(&me_name);
+            s.my_location = my_location.result();
+            s.my_moved_at = 0;
+            let mine = s.my_location.clone();
+            s.note_instance(&mine);
+        }
         icons.borrow_mut().clear_failed();
 
         // --- 常時表示 ---
@@ -1216,7 +1348,18 @@ fn apply_pipeline(payload: &mut [u8], shared: &RefCell<Shared>) {
     let mut s = shared.borrow_mut();
     let s = &mut *s;
     if let (Some(name), Some((_, world, _))) = (&ev.world_name, &ev.location) {
-        let _ = s.add_world(world, name);
+        let _ = s.add_world(world, name, &ev.world_thumb, false);
+    }
+    let now = now_s();
+    if kind == EventKind::MyLocation {
+        if ev.location.is_some() && s.my_location != ev.location_raw {
+            defmt::info!("pipeline my-location");
+            s.my_location = ev.location_raw.clone();
+            s.my_moved_at = now;
+            s.note_instance(&ev.location_raw);
+            s.dirty = true;
+        }
+        return;
     }
     let pos = s.friends.iter().position(|f| f.id == ev.user_id);
     defmt::info!("pipeline {} {} (listed {})", pipeline::kind_label(kind), ev.user_id.as_str(), pos.is_some());
@@ -1237,6 +1380,28 @@ fn apply_pipeline(payload: &mut [u8], shared: &RefCell<Shared>) {
     let mut merged = ev.merged(kind, pos.map(|i| &s.friends[i]));
     // pipeline が知らせてきた人はオンラインと確かめられた
     merged.stale = false;
+    // 居場所が変わった時刻、ログインした時刻、見出しの知らせ
+    let before = pos.map(|i| (s.friends[i].instance, s.friends[i].world.clone()));
+    let moved = before.as_ref().is_none_or(|(inst, world)| *inst != merged.instance || *world != merged.world);
+    if !merged.in_game {
+        merged.moved_at = 0;
+    } else if moved && matches!(kind, EventKind::Online | EventKind::Location) && ev.location.is_some() {
+        merged.moved_at = now;
+    }
+    match kind {
+        EventKind::Online => {
+            merged.online_at = now;
+            s.push_notice(&merged.id, NoticeKind::Online);
+        }
+        EventKind::Active if pos.is_none() => {
+            merged.online_at = now;
+            s.push_notice(&merged.id, NoticeKind::Active);
+        }
+        _ => {}
+    }
+    if ev.location.is_some() {
+        s.note_instance(&ev.location_raw);
+    }
     match pos {
         Some(i) => s.friends[i] = merged,
         None => {
@@ -1311,7 +1476,7 @@ async fn rest_loop(
             match noinline(fetch_icon(net, bufs, last, cookie, &request, &url, png)).await {
                 Ok(pixels) => {
                     let s = shared.borrow();
-                    let in_use = |key: &str| s.friends.iter().any(|f| api::icon_request(&f.icon).is_some_and(|r| r.key == key));
+                    let in_use = |key: &str| image_in_use(&s, key);
                     let mut c = icons.borrow_mut();
                     match c.store(flash, &request.key, pixels, in_use, &mut bufs.slot) {
                         Ok(()) => {}
@@ -1329,43 +1494,138 @@ async fn rest_loop(
             continue;
         }
 
-        // ワールド名 (名前の分からないワールドにいる人)
+        // ワールドの名前とサムネイル (名前かサムネイルの分からないワールドにいる人、自分)
         let world_job = {
             let s = shared.borrow();
-            s.friends.iter().find_map(|f| {
-                (!f.world.is_empty() && s.world_name(&f.world).is_none() && !s.worlds_failed.contains(&api::fnv1a(f.world.as_bytes())))
-                    .then(|| f.world.clone())
+            let mine = s.my_world();
+            core::iter::once(mine).chain(s.friends.iter().map(|f| f.world.as_str())).find_map(|w| {
+                let need = match s.world(w) {
+                    None => true,
+                    Some(known) => known.thumb.is_empty() && !known.checked,
+                };
+                (!w.is_empty() && need && !s.worlds_failed.contains(&api::fnv1a(w.as_bytes()))).then(|| {
+                    let mut id = WorldId::new();
+                    copy_trim(&mut id, w);
+                    id
+                })
             })
         };
         if let Some(world) = world_job {
-            let mut path: String<96> = String::new();
-            let _ = write!(path, "/worlds/{}", world);
-            let mut name = TopString::<64>::new("name");
-            let reply = call_api(last, net, bufs, Method::GET, &path, None, Some(cookie), |e| name.on_event(e)).await;
-            let mut s = shared.borrow_mut();
-            match (reply, name.value) {
-                (Ok(Reply { status: 200, .. }), Some(n)) => {
-                    if s.add_world(&world, &n) {
-                        s.dirty = true;
-                    } else if s.worlds_failed.push(api::fnv1a(world.as_bytes())).is_err() {
-                        s.worlds_failed.clear();
+            noinline(fetch_world(net, bufs, last, cookie, shared, &world)).await;
+            continue;
+        }
+
+        // ワールドのサムネイル (画面に出る順。各枠の背景にする)
+        let thumb_job = {
+            let s = shared.borrow();
+            let c = icons.borrow();
+            s.friends.iter().find_map(|f| {
+                let w = s.world(&f.world)?;
+                let r = api::icon_request(&w.thumb)?;
+                (c.find(&r.key).is_none() && !c.is_failed(&r.key)).then_some((r, w.thumb.clone()))
+            })
+        };
+        if let Some((request, url)) = thumb_job {
+            match noinline(fetch_icon(net, bufs, last, cookie, &request, &url, png)).await {
+                Ok(pixels) => {
+                    let s = shared.borrow();
+                    let in_use = |key: &str| image_in_use(&s, key);
+                    let mut c = icons.borrow_mut();
+                    if let Err(e) = c.store(flash, &request.key, pixels, in_use, &mut bufs.slot) {
+                        defmt::warn!("thumb store: {}", e);
+                        c.mark_failed(&request.key);
                     }
-                }
-                (Ok(Reply { status: 429, .. }), _) => {
                     drop(s);
-                    Timer::after(RATE_LIMIT_PAUSE).await;
+                    shared.borrow_mut().dirty = true;
                 }
-                _ => {
-                    let h = api::fnv1a(world.as_bytes());
-                    if s.worlds_failed.push(h).is_err() {
-                        s.worlds_failed.clear();
-                    }
+                Err(Fail::RateLimited) => Timer::after(RATE_LIMIT_PAUSE).await,
+                Err(_) => icons.borrow_mut().mark_failed(&request.key),
+            }
+            continue;
+        }
+
+        // インスタンスの人数 (まだ読んでいないか、読んでから時間がたったもの)
+        let instance_job = {
+            let mut s = shared.borrow_mut();
+            s.prune_instances();
+            s.instances
+                .iter()
+                .find(|i| i.checked.is_none_or(|t| t.elapsed() >= INSTANCE_EVERY))
+                .map(|i| (i.key, i.location.clone()))
+        };
+        if let Some((key, location)) = instance_job {
+            let mut path: String<224> = String::new();
+            let _ = write!(path, "/instances/{}", location);
+            let mut reader = InstanceReader::default();
+            let reply = call_api(last, net, bufs, Method::GET, &path, None, Some(cookie), |e| reader.on_event(e)).await;
+            let users = match reply {
+                Ok(Reply { status: 200, .. }) => reader.result(),
+                Ok(Reply { status: 429, .. }) => {
+                    Timer::after(RATE_LIMIT_PAUSE).await;
+                    continue;
+                }
+                Ok(Reply { status, .. }) => {
+                    defmt::warn!("instance: HTTP {}", status);
+                    None
+                }
+                Err(e) => {
+                    defmt::warn!("instance: {}", e);
+                    None
+                }
+            };
+            let mut s = shared.borrow_mut();
+            let s = &mut *s;
+            if let Some(i) = s.instances.iter_mut().find(|i| i.key == key) {
+                i.checked = Some(Instant::now());
+                if i.users != users {
+                    i.users = users;
+                    s.dirty = true;
                 }
             }
             continue;
         }
 
         Timer::after_secs(2).await;
+    }
+}
+
+/// アイコンかワールドのサムネイルとして、今だれかに使われている画像か (キャッシュから消さない)
+fn image_in_use(s: &Shared, key: &str) -> bool {
+    let is = |url: &str| api::icon_request(url).is_some_and(|r| r.key == key);
+    s.friends.iter().any(|f| is(&f.icon) || s.world(&f.world).is_some_and(|w| is(&w.thumb)))
+}
+
+/// `/worlds/{id}` を読んで名前とサムネイルを覚える
+async fn fetch_world(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: &str, shared: &RefCell<Shared>, world: &str) {
+    let mut path: String<96> = String::new();
+    let _ = write!(path, "/worlds/{}", world);
+    let mut name = TopString::<64>::new("name");
+    let mut thumb = TopString::<192>::new("thumbnailImageUrl");
+    let reply = call_api(last, net, bufs, Method::GET, &path, None, Some(cookie), |e| {
+        name.on_event(e);
+        thumb.on_event(e);
+    })
+    .await;
+    let mut s = shared.borrow_mut();
+    let failed = |s: &mut Shared| {
+        if s.worlds_failed.push(api::fnv1a(world.as_bytes())).is_err() {
+            s.worlds_failed.clear();
+        }
+    };
+    match (reply, name.value) {
+        (Ok(Reply { status: 200, .. }), Some(n)) => {
+            let t = thumb.value.as_deref().unwrap_or("");
+            if s.add_world(world, &n, t, true) {
+                s.dirty = true;
+            } else {
+                failed(&mut s);
+            }
+        }
+        (Ok(Reply { status: 429, .. }), _) => {
+            drop(s);
+            Timer::after(RATE_LIMIT_PAUSE).await;
+        }
+        _ => failed(&mut s),
     }
 }
 
@@ -1415,8 +1675,17 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
             path.clear();
             let _ = write!(path, "/auth/user/friends?offline=false&n={}&offset={}", FRIENDS_PAGE, page * FRIENDS_PAGE);
             let mut reader = FriendsReader::default();
+            // インスタンスの表にはお気に入りの人の居場所だけを入れる (`id` は `location` より前に来る)
+            let mut id = UserId::new();
             let reply = call_api(last, net, bufs, Method::GET, &path, None, Some(cookie), |e| {
-                reader.on_event(e, &fresh, &mut shared.borrow_mut().friends);
+                let mut s = shared.borrow_mut();
+                reader.on_event(e, &fresh, &mut s.friends);
+                match *e {
+                    Event::Start { depth: 2, .. } => id.clear(),
+                    Event::Str { depth: 2, key: "id", value, .. } => copy_trim(&mut id, value),
+                    Event::Str { depth: 2, key: "location", value, truncated: false } if fresh.contains(&id) => s.note_instance(value),
+                    _ => {}
+                }
             })
             .await;
             if let Err(e) = check(reply) {
@@ -1520,6 +1789,8 @@ async fn fetch_icon<'p>(
 async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &RefCell<IconCache>) -> core::convert::Infallible {
     let mut page = 0usize;
     let mut next_flip = Instant::now() + PAGE_EVERY;
+    let mut next_redraw = Instant::now() + REDRAW_EVERY;
+    let mut notice_until: Option<Instant> = None;
     let mut showing_loading = false;
     loop {
         Timer::after_millis(200).await;
@@ -1540,41 +1811,99 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                 if s.syncing {
                     continue; // 読み直しの間は前の画面のまま
                 }
-                let flip = Instant::now() >= next_flip || s.next_page;
-                if !(s.dirty || flip) {
+                let now = Instant::now();
+                // 見出しの知らせ: 1 つずつ NOTICE_FOR だけ出す
+                let mut notice_changed = false;
+                if notice_until.is_some_and(|t| now >= t) {
+                    if !s.notices.is_empty() {
+                        s.notices.remove(0);
+                    }
+                    notice_until = None;
+                    notice_changed = true;
+                }
+                if notice_until.is_none() && !s.notices.is_empty() {
+                    notice_until = Some(now + NOTICE_FOR);
+                    notice_changed = true;
+                }
+                let flip = now >= next_flip || s.next_page;
+                let tick = now >= next_redraw;
+                if !(s.dirty || flip || tick || notice_changed) {
                     continue;
                 }
                 if flip {
                     page = page.wrapping_add(1);
-                    next_flip = Instant::now() + PAGE_EVERY;
+                    next_flip = now + PAGE_EVERY;
                     s.next_page = false;
                 }
+                next_redraw = now + REDRAW_EVERY;
                 s.dirty = false;
-                let pages = Design::Tiles.pages(s.friends.len());
-                page %= pages;
-                draw_tiles(&mut frame(display), &s, &icons.borrow(), page);
+                let notice = notice_until.and(s.notices.first().cloned());
+                page = draw_friends(&mut frame(display), &s, &icons.borrow(), page, notice.as_ref());
             }
         }
         display.present().await;
     }
 }
 
-fn draw_tiles(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize) {
+/// 6 人ずつの画面 (案C) を描く。描いたページ (ページ数で丸めたもの) を返す
+fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize, notice: Option<&(UserId, NoticeKind)>) -> usize {
+    let now = now_s();
+    let minutes = |t: u32| (t != 0).then(|| (now.saturating_sub(t) / 60).min(u32::from(u16::MAX)) as u16);
+    let image = |url: &str| {
+        api::icon_request(url)
+            .and_then(|r| icons.find(&r.key))
+            .map(|px| IconRef { size: ICON_SIZE as u16, px })
+    };
+    let my_instance = s.my_instance();
     let mut cards: Vec<Card<'_>, ONLINE_MAX> = Vec::new();
     for fr in &s.friends {
-        let world_name = (!fr.world.is_empty()).then(|| s.world_name(&fr.world)).flatten();
-        let icon = api::icon_request(&fr.icon)
-            .and_then(|r| icons.find(&r.key))
-            .map(|px| IconRef { size: ICON_SIZE as u16, px });
-        // 1 行しか出せないので: ワールド名 → 一言 → インスタンスの種類
-        let (place, note) = match world_name {
-            Some(w) => (w, ""),
+        let world = (!fr.world.is_empty()).then(|| s.world(&fr.world)).flatten();
+        // ワールド名 → (分からなければ) インスタンスの種類と一言
+        let (place, note) = match world {
+            Some(w) => (w.name.as_str(), fr.note.as_str()),
             None => (fr.place.label(), fr.note.as_str()),
         };
-        let _ = cards.push(Card { name: &fr.name, status: fr.status, in_game: fr.in_game, place, note, icon, ..Card::default() });
+        let _ = cards.push(Card {
+            name: &fr.name,
+            status: fr.status,
+            in_game: fr.in_game,
+            place,
+            note,
+            icon: image(&fr.icon),
+            instance: fr.instance,
+            users: s.users_of(fr.instance),
+            since_min: if fr.in_game { minutes(fr.moved_at) } else { None },
+            with_me: fr.instance != 0 && fr.instance == my_instance,
+            fresh: fr.online_at != 0 && now.saturating_sub(fr.online_at) < FRESH_SECS,
+            world_icon: world.and_then(|w| image(&w.thumb)),
+        });
     }
-    let header = Header { online: s.friends.len(), favorites: s.favorites.ids.len(), me: &s.me, link: s.link };
-    design::draw(f, Design::Tiles, &header, &cards, page);
+    // 見出しの左: 自分の居場所 (分からない / ゲームの外は空)
+    let (_, my_world, my_place) = api::parse_location(&s.my_location);
+    let me_world = match my_world {
+        Some(id) => s.world_name(id).unwrap_or(my_place.label()),
+        None => my_place.label(),
+    };
+    let head = Head {
+        online: s.friends.len(),
+        favorites: s.favorites.ids.len(),
+        link: s.link,
+        me: MePlace {
+            world: me_world,
+            users: s.users_of(my_instance),
+            since_min: if my_world.is_some() { minutes(s.my_moved_at) } else { None },
+            instance: my_instance,
+        },
+    };
+    let pages = clean::pages(LAYOUT, &cards);
+    let page = page % pages;
+    clean::draw(f, LAYOUT, &head, &cards, page);
+    if let Some((id, kind)) = notice
+        && let Some(i) = s.friends.iter().position(|fr| fr.id == *id)
+    {
+        layouts::draw_banner(f, &cards[i], *kind);
+    }
+    page
 }
 
 // ============================================================

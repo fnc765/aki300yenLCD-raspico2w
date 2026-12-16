@@ -336,6 +336,13 @@ pub struct OnlineFriend {
     pub place: Place,
     /// アイコンの元の URL ([`pick_icon`] で選んだもの)。無ければ空
     pub icon: IconUrl,
+    /// インスタンスの鍵 (居場所の文字列の hash、[`instance_key`]。0 = 分からない / プライベート / Web)。
+    /// 文字列そのものは端末側のインスタンスの表にだけ置く (RAM を食うので)
+    pub instance: u32,
+    /// 今の居場所に移った時刻 (起動からの秒 + 1。0 = 端末が移動を見ていない)。端末側で書く
+    pub moved_at: u32,
+    /// ログインした時刻 (同上)。端末側で書く
+    pub online_at: u32,
     /// 一覧の読み直しでまだ確かめられていない (読み直しが最後まで済んだら、これが残っている人を外す)
     pub stale: bool,
 }
@@ -346,6 +353,8 @@ pub type Note = String<96>;
 pub type WorldId = String<48>;
 /// ワールド名
 pub type WorldName = String<64>;
+/// 居場所の文字列 (`wrld_…:12345~friends(usr_…)~region(jp)~nonce(…)`)
+pub type Location = String<192>;
 /// 画像の URL (`https://api.vrchat.cloud/api/1/file/file_<uuid>/<版>/file` で 100 文字ほど)
 pub type IconUrl = String<192>;
 
@@ -421,6 +430,33 @@ pub fn parse_location(location: &str) -> (bool, Option<&str>, Place) {
     (true, world, place)
 }
 
+/// インスタンスを指す居場所の文字列なら、そのまま返す (`GET /instances/{これ}` に使える)。
+/// ワールドが無い (プライベート、移動中、Web)、長すぎる、パスに入れられない文字があれば None
+pub fn instance_location(location: &str) -> Option<&str> {
+    let (world, instance) = location.split_once(':')?;
+    let ok = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'~' | b'(' | b')' | b'.' | b':');
+    (world.starts_with("wrld_")
+        && !instance.is_empty()
+        && location.len() < 192
+        && parse_location(location).1.is_some()
+        && location.bytes().all(ok))
+    .then_some(location)
+}
+
+/// 居場所の文字列を `f` に書く (ゲームの中か、ワールド、種類、インスタンス)
+pub fn set_location(f: &mut OnlineFriend, value: &str) {
+    let (in_game, world, place) = parse_location(value);
+    f.in_game = in_game;
+    copy_str(&mut f.world, world.unwrap_or(""));
+    f.place = place;
+    f.instance = instance_key(value);
+}
+
+/// インスタンスの鍵 (同じインスタンスなら同じ値。インスタンスを指さない居場所は 0)
+pub fn instance_key(location: &str) -> u32 {
+    instance_location(location).map_or(0, |l| fnv1a(l.as_bytes()).max(1))
+}
+
 /// アイコンに使う画像を選ぶ (VRCX の `userImage` と同じ順: VRC+ のアイコン → プロフィール画像 → アバター)
 pub fn pick_icon<'a>(user_icon: &'a str, profile_thumb: &'a str, avatar_thumb: &'a str) -> Option<&'a str> {
     [user_icon, profile_thumb, avatar_thumb].into_iter().find(|u| u.starts_with("https://"))
@@ -487,12 +523,7 @@ impl FriendsReader {
             }
             Event::Str { depth: 2, key, value, .. } => match key {
                 "id" => copy_str(&mut self.current.id, value),
-                "location" => {
-                    let (in_game, world, place) = parse_location(value);
-                    self.current.in_game = in_game;
-                    copy_str(&mut self.current.world, world.unwrap_or(""));
-                    self.current.place = place;
-                }
+                "location" => set_location(&mut self.current, value),
                 _ => self.user.on_field(key, value),
             },
             Event::End { kind: Kind::Object, depth: 2 } => {
@@ -500,9 +531,12 @@ impl FriendsReader {
                 if favorites.contains(&self.current.id) {
                     self.matched = self.matched.saturating_add(1);
                     self.user.apply(&mut self.current);
-                    let f = core::mem::take(&mut self.current);
-                    // 一覧にいれば書き換える (読み直しの途中で失敗しても、前の一覧が残るように)
+                    let mut f = core::mem::take(&mut self.current);
+                    // 一覧にいれば書き換える (読み直しの途中で失敗しても、前の一覧が残るように)。
+                    // 端末が見た時刻は残す (居場所が変わっていれば、いつ移ったかは分からない)
                     if let Some(o) = out.iter_mut().find(|o| o.id == f.id) {
+                        f.online_at = o.online_at;
+                        f.moved_at = if o.instance == f.instance && o.world == f.world { o.moved_at } else { 0 };
                         *o = f;
                         return;
                     }
@@ -638,6 +672,73 @@ impl<const N: usize> TopString<N> {
             copy_str(&mut s, value);
             self.value = Some(s);
         }
+    }
+}
+
+/// `GET /instances/{location}` の人数と定員 (`n_users` / `userCount`、`capacity`)
+#[derive(Debug, Default)]
+pub struct InstanceReader {
+    n_users: Option<u16>,
+    user_count: Option<u16>,
+    capacity: u16,
+}
+
+impl InstanceReader {
+    pub fn on_event(&mut self, event: &Event<'_>) {
+        if let Event::Lit { depth: 1, key, value } = *event {
+            let n = value.parse::<u32>().ok().map(|n| n.min(u32::from(u16::MAX)) as u16);
+            match key {
+                "n_users" => self.n_users = n,
+                "userCount" => self.user_count = n,
+                "capacity" => self.capacity = n.unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+
+    /// (人数, 定員)。定員が分からなければ 0
+    pub fn result(&self) -> Option<(u16, u16)> {
+        self.n_users.or(self.user_count).map(|u| (u, self.capacity))
+    }
+}
+
+/// `GET /auth/user` から自分の居場所を読む (`location`、無ければ `presence.world` + `presence.instance`)
+#[derive(Debug, Default)]
+pub struct MyLocationReader {
+    location: Location,
+    world: WorldId,
+    instance: Location,
+    in_presence: bool,
+}
+
+impl MyLocationReader {
+    pub fn on_event(&mut self, event: &Event<'_>) {
+        match *event {
+            Event::Start { kind: Kind::Object, depth: 2, key } => self.in_presence = key == "presence",
+            Event::End { kind: Kind::Object, depth: 2 } => self.in_presence = false,
+            Event::Str { depth: 1, key: "location", value, truncated: false } => copy_str(&mut self.location, value),
+            Event::Str { depth: 2, key, value, truncated: false } if self.in_presence => match key {
+                "world" => copy_str(&mut self.world, value),
+                "instance" => copy_str(&mut self.instance, value),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// 居場所の文字列 (分からなければ空)
+    pub fn result(&self) -> Location {
+        if instance_location(&self.location).is_some() || self.location.as_str() == "private" || self.location.starts_with("traveling") {
+            return self.location.clone();
+        }
+        let mut s = Location::new();
+        if !self.world.is_empty() && !self.instance.is_empty() {
+            let _ = core::fmt::Write::write_fmt(&mut s, format_args!("{}:{}", self.world, self.instance));
+            if instance_location(&s).is_none() {
+                s.clear();
+            }
+        }
+        s
     }
 }
 

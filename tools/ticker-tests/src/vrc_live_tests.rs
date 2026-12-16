@@ -455,3 +455,119 @@ fn png_rejects_other_formats_and_truncation() {
     let png = make_png(64, 64, 2, 8, |_, _| vec![1, 2, 3], None);
     assert_eq!(decode_png(&png[..png.len() / 2], 100), Err(PngError::Corrupt));
 }
+
+// ------------------------------------------------------------
+// インスタンス、自分の居場所、移った時刻
+// ------------------------------------------------------------
+
+fn scan(json: &str, mut on: impl FnMut(&crate::vrc::json_scan::Event<'_>)) {
+    let mut sc = Scanner::new();
+    sc.feed(json.as_bytes(), |e| on(&e));
+    sc.finish(|e| on(&e));
+}
+
+#[test]
+fn instance_location_and_key() {
+    let w = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
+    let loc = format!("{w}:12345~friends(usr_x)~region(jp)~nonce(ab-cd)");
+    assert_eq!(instance_location(&loc), Some(loc.as_str()));
+    assert_eq!(instance_location("private"), None);
+    assert_eq!(instance_location("offline"), None);
+    assert_eq!(instance_location("traveling:traveling"), None);
+    assert_eq!(instance_location(&format!("{w}:")), None);
+    assert_eq!(instance_location(&format!("{w}:1 2")), None);
+    assert_eq!(instance_location(&format!("{w}:1/../x")), None);
+    // 192 バイト以上 (切り詰められたかもしれない) は使わない
+    assert_eq!(instance_location(&format!("{w}:{}", "1".repeat(160))), None);
+
+    let mut f = OnlineFriend::default();
+    set_location(&mut f, &loc);
+    assert!(f.in_game);
+    assert_eq!(f.world.as_str(), w);
+    assert_eq!(f.place, Place::Friends);
+    assert_eq!(f.instance, instance_key(&loc));
+    assert_ne!(f.instance, 0);
+    let mut g = OnlineFriend::default();
+    set_location(&mut g, &loc);
+    assert_eq!(f.instance, g.instance);
+    set_location(&mut g, &format!("{w}:99999"));
+    assert_ne!(f.instance, g.instance);
+    set_location(&mut g, "private");
+    assert_eq!((g.instance, g.place), (0, Place::Private));
+}
+
+#[test]
+fn instance_users_are_read() {
+    let mut r = InstanceReader::default();
+    scan(r#"{"id":"wrld_x:1","n_users":12,"userCount":11,"capacity":32,"users":[{"n_users":99}]}"#, |e| r.on_event(e));
+    assert_eq!(r.result(), Some((12, 32)));
+    let mut r = InstanceReader::default();
+    scan(r#"{"userCount":5}"#, |e| r.on_event(e));
+    assert_eq!(r.result(), Some((5, 0)));
+    let mut r = InstanceReader::default();
+    scan(r#"{"capacity":32}"#, |e| r.on_event(e));
+    assert_eq!(r.result(), None);
+}
+
+#[test]
+fn my_location_is_read_from_current_user() {
+    let mut r = MyLocationReader::default();
+    scan(r#"{"displayName":"me","location":"wrld_a:7~hidden(usr_m)","presence":{"world":"wrld_b","instance":"1"}}"#, |e| r.on_event(e));
+    assert_eq!(r.result().as_str(), "wrld_a:7~hidden(usr_m)");
+    // location が空なら presence から組み立てる
+    let mut r = MyLocationReader::default();
+    scan(r#"{"location":"","presence":{"world":"wrld_b","instance":"42~region(jp)","status":"active"}}"#, |e| r.on_event(e));
+    assert_eq!(r.result().as_str(), "wrld_b:42~region(jp)");
+    let mut r = MyLocationReader::default();
+    scan(r#"{"location":"private"}"#, |e| r.on_event(e));
+    assert_eq!(r.result().as_str(), "private");
+    let mut r = MyLocationReader::default();
+    scan(r#"{"location":"offline","presence":{"world":"offline","instance":"offline"}}"#, |e| r.on_event(e));
+    assert_eq!(r.result().as_str(), "");
+}
+
+#[test]
+fn pipeline_my_location_and_world_thumbnail() {
+    let (k, ev) = event_of(
+        r#"{"type":"user-location","content":"{\"userId\":\"usr_me\",\"location\":\"wrld_y:9~region(jp)\",\"world\":{\"id\":\"wrld_y\",\"name\":\"Udon Party\",\"thumbnailImageUrl\":\"https://api.vrchat.cloud/api/1/image/file_t/2/256\"}}"}"#,
+    );
+    assert_eq!(k, EventKind::MyLocation);
+    assert_eq!(ev.location_raw.as_str(), "wrld_y:9~region(jp)");
+    assert_eq!(ev.world_name.as_deref(), Some("Udon Party"));
+    assert_eq!(ev.world_thumb.as_str(), "https://api.vrchat.cloud/api/1/image/file_t/2/256");
+    assert_eq!(icon_request(&ev.world_thumb).unwrap().api_path.as_deref(), Some("/image/file_t/2/128"));
+}
+
+#[test]
+fn pipeline_location_sets_instance_and_active_clears_it() {
+    let (k, ev) = event_of(r#"{"type":"friend-location","content":"{\"userId\":\"usr_a\",\"location\":\"wrld_y:9~friends(usr_a)\",\"user\":{}}"}"#);
+    let f = ev.merged(k, None);
+    assert_eq!(f.instance, instance_key("wrld_y:9~friends(usr_a)"));
+    assert_ne!(f.instance, 0);
+    let (k, ev) = event_of(r#"{"type":"friend-active","content":"{\"userId\":\"usr_a\",\"platform\":\"web\",\"user\":{}}"}"#);
+    let g = ev.merged(k, Some(&f));
+    assert_eq!((g.instance, g.world.as_str(), g.in_game), (0, "", false));
+}
+
+/// 読み直しでも、端末が見たログインの時刻は残す。居場所が同じなら移った時刻も残す
+#[test]
+fn resync_keeps_times_seen_by_the_device() {
+    let mut fav = Favorites::default();
+    assert!(fav.insert("usr_b"));
+    assert!(fav.insert("usr_c"));
+    let mut out = heapless::Vec::<OnlineFriend, ONLINE_MAX>::new();
+    let list = r#"[{"id":"usr_b","displayName":"B","location":"wrld_a:1"},{"id":"usr_c","displayName":"C","location":"wrld_a:2"}]"#;
+    let mut r = FriendsReader::default();
+    scan(list, |e| r.on_event(e, &fav, &mut out));
+    for f in out.iter_mut() {
+        f.online_at = 100;
+        f.moved_at = 200;
+    }
+    let again = r#"[{"id":"usr_b","displayName":"B","location":"wrld_a:1"},{"id":"usr_c","displayName":"C","location":"wrld_a:3"}]"#;
+    let mut r = FriendsReader::default();
+    scan(again, |e| r.on_event(e, &fav, &mut out));
+    let b = out.iter().find(|f| f.id == "usr_b").unwrap();
+    let c = out.iter().find(|f| f.id == "usr_c").unwrap();
+    assert_eq!((b.online_at, b.moved_at), (100, 200));
+    assert_eq!((c.online_at, c.moved_at), (100, 0));
+}

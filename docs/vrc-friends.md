@@ -1,6 +1,6 @@
 # VRChat フレンドの常時表示 (`vrc_friends`)
 
-`vrc_friends` は、VRChat のお気に入りフレンドのうちオンラインの人を、アイコン付きのタイルで出し続ける bin です。
+`vrc_friends` は、VRChat のお気に入りフレンドのうちオンラインの人を、アイコンとワールドの絵付きで出し続ける bin です。
 `vrc_probe` (1 回だけ取る試作、[vrc-probe.md](vrc-probe.md)) を常用向けにしたものです。USB で書く (OTA 無し)。
 
 ## 動き
@@ -12,14 +12,24 @@
 3. `GET /favorites?type=friend` (100 件ずつ) と `GET /auth/user/friends?offline=false` (50 件ずつ) で一覧を作る。
    30 分ごと、pipeline が 1 分以上切れたあと、pipeline のメッセージが大きすぎたときに読み直す。
 4. `wss://pipeline.vrchat.cloud/?authToken=…` (`GET /auth` の `token`) で friend-online / active / offline /
-   location / update を受け、すぐ一覧に反映する。60 秒黙っていれば ping、さらに黙っていればつなぎ直す
+   location / update と、自分の居場所の `user-location` を受け、すぐ一覧に反映する。60 秒黙っていれば ping、さらに黙っていればつなぎ直す
    (5〜120 秒で倍々に待つ)。Wi-Fi が 30 秒戻らなければ Wi-Fi からやり直す。
 5. アイコン: `userIcon` → `profilePicOverrideThumbnail` → `currentAvatarThumbnailImageUrl` の順に選び、
    `api.vrchat.cloud` の画像は `/image/file_…/<版>/128` を取る (リダイレクトは 3 回まで。クッキーは
    `api.vrchat.cloud` にだけ送る)。PNG を 40×40 に縮め、data 区画のセクタ 1〜(最後-1) にキャッシュする
    (1 枠 3328 B、最大 64 枠、古いものから上書き)。PNG 以外 (JPEG など) は頭文字の丸になる。
-6. ワールド名は `GET /worlds/{id}` で少しずつ取り、24 件まで覚える。
-7. 画面はタイル (6 人ずつ、8 秒ごとにページを送る)。ヘッダの点は pipeline の状態 (つながっている / つなぎ中 / 切れている)。
+6. ワールド名とサムネイル (`thumbnailImageUrl`) は `GET /worlds/{id}` で少しずつ取り、24 件まで覚える。
+   サムネイルはアイコンと同じく `/image/…/128` を取り、真ん中を 40×40 に縮めてアイコンと同じ置き場にキャッシュする。
+7. インスタンスの人数と定員は `GET /instances/{location}` (`n_users`、無ければ `userCount`、`capacity`) を
+   3 分ごとに読み直す (12 件まで)。自分の居場所は `GET /auth/user` の `location` (空なら `presence.world` +
+   `presence.instance`) と pipeline の `user-location` から。
+8. 画面は 3×2 の 6 人ずつ (`clean::CleanLayout::Grid6Thumb`、8 秒ごとにページを送る)。
+   - 各マス: アイコン、名前、移ってからの時間 (端末が移動を見たときだけ)、ワールド名、インスタンスの人数/定員。
+     地はそのワールドのサムネイルを暗くしたもの (取れていなければ無地)。自分と同じインスタンスの人は左端の水色の線と水色のワールド名。
+   - 見出し: 左に自分のワールドと人数・移ってからの時間、右にページとオンライン人数と pipeline の状態の点
+     (つながっている / つなぎ中 / 切れている)。
+   - フレンドがゲームに入る (friend-online) か Web でオンラインになると、見出しの帯で 6 秒知らせ、10 分間名前を黄色にする。
+     起動直後の一覧の人には出さない。
 
 要求の間は 1.5 秒 + ゆらぎ (0〜1 秒) をあけ、429 なら 2 分休む。
 
@@ -46,11 +56,11 @@ data 区画を消すか、VRChat の Web でセッションを切ってくださ
 ## RAM
 
 フレームバッファ 2 面で 225 KB。PNG の展開 55 KB、REST と pipeline の TLS バッファが各 30 KB 強、一覧 25 KB ほど。
-お気に入りの ID は 64 bit のハッシュで持つ (`api::user_key`)。`.bss` は約 470 KB で、スタックに 45 KB ほど残る
+お気に入りの ID は 64 bit のハッシュで持つ (`api::user_key`)。ワールド (24 件、サムネイルの URL 付き) とインスタンスの表 (12 件) を足して、スタックに 36 KB ほど残る
 (`llvm-size -A` で確かめる)。
 
 スタック: 大きな future (各ループ、TLS を含む呼び出し) は `noinline` で包み、poll のフレームを重ねない。
-`scripts/stack-report.py` の最深経路は約 25 KB (空き 48 KB)。包む前は 57 KB で溢れ、実機は
+`scripts/stack-report.py` の最深経路は約 25 KB (空き 36 KB、余裕 10 KB。これを割らないこと)。包む前は 57 KB で溢れ、実機は
 「ログインを確かめてる…」のまま固まった。MSPLIM を設定し、panic / HardFault / スタック溢れは記録してリセットする。
 次の起動の最初の画面に「前回止まって再起動した」と理由を 5 秒出す。
 
@@ -59,7 +69,9 @@ data 区画を消すか、VRChat の Web でセッションを切ってくださ
 | ファイル | 中身 |
 |----------|------|
 | `src/bin/vrc_friends.rs` | 接続、ログインの保存、pipeline と REST と画面とボタンの並行処理 |
-| `src/vrc/design.rs` | タイル (と、試した一覧・スポットライト) の描画 |
+| `src/vrc/clean.rs` | 今の画面 (3×2、ワールドの絵の地) |
+| `src/vrc/layouts.rs` | 見出しの帯の知らせ、小さな数字、人数と時間の書き方 (と、試した案) |
+| `src/vrc/design.rs` | アイコンの丸などの部品 (と、前のタイルの画面) |
 | `src/vrc/pipeline.rs` | pipeline のメッセージ (二重に JSON になった content) の読み方 |
 | `src/vrc/ws.rs` | WebSocket のハンドシェイクとフレーム |
 | `src/vrc/png.rs` | 少ない RAM で PNG を読んで 40×40 にする |
@@ -96,12 +108,13 @@ picotool load -f -v -x target/thumbv8m.main-none-eabihf/release/vrc_friends
 ## まだ確かめていないこと
 
 - アイコンの取得 (リダイレクト先が TLS 1.3 で話せるか、画像が PNG で来るか) は実機で確かめる。
+- ワールドのサムネイルが `/image/…/128` で PNG として来るか (来なければ無地のまま)。
+- `GET /instances/{location}` で人数が取れるか (nonce 付きの居場所をそのまま渡している)。
+- 自分の居場所: `GET /auth/user` の `presence` と pipeline の `user-location` の中身 (VRCX の説明に合わせただけ)。
+  取れなければ見出しは「ゲームの外」のままになる。
 - pipeline のメッセージの大きさ (10 KB を超えると読み直しになる)。
 
 ## 次にやること (TODO)
 
-- 自分が今いるワールドと、その人数を出す。
-- フレンドがログインしたときの通知をわかりやすくする。
-- ワールドに移ってからの時間を出す。
 - ログを UART にも流す (実機でのデバッグ用)。
 - 版数を ticker とずらし、電源を入れ直したときにどちらが起動するか決まるようにする。

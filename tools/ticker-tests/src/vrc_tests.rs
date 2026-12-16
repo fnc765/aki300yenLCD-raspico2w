@@ -612,10 +612,8 @@ fn layout_previews() {
 }
 
 // ------------------------------------------------------------
-// にぎやかな見た目の案 (`vrc::pop`)。ワールドの絵も作り物
+// 作り物のワールドの絵 (見本用)
 // ------------------------------------------------------------
-
-use crate::vrc::pop::{self, PopLayout, PopNotice};
 
 /// 作り物のワールドの絵 (空、地面、建物の影)
 fn fake_world(size: u16, kind: u32) -> Vec<u16> {
@@ -646,76 +644,6 @@ fn fake_world(size: u16, kind: u32) -> Vec<u16> {
     px
 }
 
-fn pop_worlds() -> Vec<(&'static str, Vec<u16>)> {
-    ["The Black Cat", "Midnight Rooftop", "Movie & Chill"]
-        .into_iter()
-        .enumerate()
-        .map(|(i, n)| (n, fake_world(32, i as u32)))
-        .collect()
-}
-
-fn pop_cards<'a>(s: &'a [(Next, Vec<u16>)], w: &'a [(&'static str, Vec<u16>)]) -> Vec<Card<'a>> {
-    let mut c = next_cards(s);
-    for card in &mut c {
-        card.world_icon = w.iter().find(|(n, _)| *n == card.place).map(|(_, px)| IconRef { size: 32, px });
-    }
-    c
-}
-
-#[test]
-fn pop_renders_every_page_without_panicking() {
-    let s = next_samples();
-    let w = pop_worlds();
-    let c = pop_cards(&s, &w);
-    for take in [0usize, 1, 3, 9] {
-        for l in PopLayout::ALL {
-            for page in 0..pop::pages(l, &c[..take], 1) + 1 {
-                for phase in 0..2 {
-                    let mut data = new_frame();
-                    pop::draw(&mut Frame(&mut data), l, &next_head(), &c[..take], page, phase);
-                }
-            }
-        }
-    }
-    let mut data = new_frame();
-    for k in [PopNotice::Login, PopNotice::Joined, PopNotice::Offline] {
-        for who in &c {
-            pop::draw_toast(&mut Frame(&mut data), who, k);
-            pop::draw_notice(&mut Frame(&mut data), who, k);
-        }
-    }
-}
-
-#[test]
-fn pop_previews() {
-    let s = next_samples();
-    let w = pop_worlds();
-    let c = pop_cards(&s, &w);
-    let h = next_head();
-    for (l, name) in [(PopLayout::Tiles, "1_tiles"), (PopLayout::Cards, "2_cards"), (PopLayout::Worlds, "3_worlds")] {
-        for page in 0..2 {
-            let mut data = new_frame();
-            pop::draw(&mut Frame(&mut data), l, &h, &c, page, 0);
-            save_ppm(&format!("pop_{name}_{page}"), &data);
-        }
-    }
-    let mut data = new_frame();
-    pop::draw(&mut Frame(&mut data), PopLayout::Tiles, &h, &c, 0, 1);
-    save_ppm("pop_1_tiles_0_phase1", &data);
-    let mut data = new_frame();
-    pop::draw(&mut Frame(&mut data), PopLayout::Cards, &h, &c, 0, 0);
-    pop::draw_toast(&mut Frame(&mut data), &c[3], PopNotice::Login);
-    save_ppm("pop_notice_toast", &data);
-    for (k, name) in [(PopNotice::Login, "login"), (PopNotice::Joined, "joined")] {
-        let mut data = new_frame();
-        pop::draw_notice(&mut Frame(&mut data), if k == PopNotice::Joined { &c[2] } else { &c[3] }, k);
-        save_ppm(&format!("pop_notice_{name}"), &data);
-    }
-    let mut data = new_frame();
-    pop::draw(&mut Frame(&mut data), PopLayout::Cards, &h, &[], 0, 0);
-    save_ppm("pop_empty", &data);
-}
-
 // ------------------------------------------------------------
 // 飾りなしの案 (`vrc::clean`)
 // ------------------------------------------------------------
@@ -728,7 +656,7 @@ fn clean_renders_every_page_without_panicking() {
     let c = next_cards(&s);
     for take in [0usize, 1, 3, 9] {
         for l in CleanLayout::ALL {
-            for page in 0..clean::pages(l, &c[..take], 1) + 1 {
+            for page in 0..clean::pages(l, &c[..take]) + 1 {
                 let mut data = new_frame();
                 clean::draw(&mut Frame(&mut data), l, &next_head(), &c[..take], page);
             }
@@ -736,27 +664,10 @@ fn clean_renders_every_page_without_panicking() {
     }
 }
 
+/// `vrc_friends` の画面 (案C) の見本。14 人いる体にする (ページの数が分かるように)。
+/// ワールドの絵はファームと同じく 40 px の正方形に切り抜いたもの
 #[test]
 fn clean_previews() {
-    let s = next_samples();
-    let c = next_cards(&s);
-    let h = next_head();
-    for (l, name) in [(CleanLayout::Grid, "1_grid"), (CleanLayout::Table, "2_table"), (CleanLayout::Worlds, "3_worlds")] {
-        for page in 0..2 {
-            let mut data = new_frame();
-            clean::draw(&mut Frame(&mut data), l, &h, &c, page);
-            save_ppm(&format!("clean_{name}_{page}"), &data);
-        }
-    }
-    let mut data = new_frame();
-    clean::draw(&mut Frame(&mut data), CleanLayout::Grid, &h, &c, 0);
-    layouts::draw_banner(&mut Frame(&mut data), &c[3], NoticeKind::Online);
-    save_ppm("clean_notice_banner", &data);
-}
-
-/// 情報量を増やした案の見本は 14 人いる体にする (ページの数が分かるように)
-#[test]
-fn dense_previews() {
     let mut s = next_samples();
     let extra = next_samples();
     for (mut n, px) in extra.into_iter().take(5) {
@@ -777,23 +688,28 @@ fn dense_previews() {
         ["The Black Cat", "Midnight Rooftop", "Movie & Chill", "Japan Street", "Udon Party", "Night Pool"]
             .into_iter()
             .enumerate()
-            .map(|(i, n)| (n, fake_world(64, i as u32)))
+            .map(|(i, n)| (n, fake_world(40, i as u32)))
             .collect();
     let mut c = next_cards(&s);
     for card in &mut c {
-        card.world_icon = worlds.iter().find(|(n, _)| *n == card.place).map(|(_, px)| IconRef { size: 64, px });
+        card.world_icon = worlds.iter().find(|(n, _)| *n == card.place).map(|(_, px)| IconRef { size: 40, px });
     }
     let h = Head { online: 14, ..next_head() };
-    for (l, name) in [
-        (CleanLayout::Dense2Col, "4_dense2"),
-        (CleanLayout::DenseTable, "5_table5"),
-        (CleanLayout::Grid6, "6_grid6"),
-        (CleanLayout::Grid6Thumb, "7_grid6_thumb"),
-    ] {
-        for page in 0..2 {
+    for (l, name) in [(CleanLayout::Grid6, "grid6"), (CleanLayout::Grid6Thumb, "grid6_thumb")] {
+        for page in 0..clean::pages(l, &c) {
             let mut data = new_frame();
             clean::draw(&mut Frame(&mut data), l, &h, &c, page);
             save_ppm(&format!("clean_{name}_{page}"), &data);
         }
     }
+    // ログインの知らせ (見出しの帯)
+    let mut data = new_frame();
+    clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &h, &c, 0);
+    layouts::draw_banner(&mut Frame(&mut data), &c[3], NoticeKind::Online);
+    save_ppm("clean_notice_banner", &data);
+    // だれもいない、自分がゲームの外
+    let mut data = new_frame();
+    let out = Head { online: 0, me: MePlace { world: "", users: None, since_min: None, instance: 0 }, ..next_head() };
+    clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &out, &[], 0);
+    save_ppm("clean_empty", &data);
 }

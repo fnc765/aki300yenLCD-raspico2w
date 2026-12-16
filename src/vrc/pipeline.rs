@@ -11,10 +11,11 @@
 //! | `friend-offline` | `userId`, `platform` |
 //! | `friend-location` | `userId`, `location`, `world{…}`, `user{…}` |
 //! | `friend-update` | `userId`, `user{…}` (状態や一言、アイコンが変わった) |
+//! | `user-location` | `userId`, `location`, `world{…}` (自分の居場所。VRCX の説明より、まだ実機で確かめていない) |
 //!
 //! お気に入りの増減は流れてこないので、一覧は時々 REST で読み直す。
 
-use crate::vrc::api::{OnlineFriend, Place, UserFields, UserId, WorldId, WorldName, copy_str, parse_location};
+use crate::vrc::api::{IconUrl, Location, OnlineFriend, Place, UserFields, UserId, WorldId, WorldName, copy_str, parse_location, set_location};
 use crate::vrc::json_scan::{Event, Kind};
 
 /// お知らせの種類
@@ -25,6 +26,8 @@ pub enum EventKind {
     Offline,
     Location,
     Update,
+    /// 自分の居場所が変わった (`user-location`)
+    MyLocation,
     /// 自分に関係のないもの (通知、自分の情報など)
     Other,
 }
@@ -37,6 +40,7 @@ impl EventKind {
             b"friend-offline" => Self::Offline,
             b"friend-location" => Self::Location,
             b"friend-update" => Self::Update,
+            b"user-location" => Self::MyLocation,
             _ => Self::Other,
         }
     }
@@ -207,10 +211,14 @@ pub struct FriendEvent {
     pub user_id: UserId,
     /// `location` があった (friend-online / friend-location)
     pub location: Option<(bool, WorldId, Place)>,
+    /// `location` の文字列そのまま
+    pub location_raw: Location,
     /// `platform` (`web` なら Web / スマホだけ)
     pub web: bool,
     /// `world.name` (friend-location に付いてくる)
     pub world_name: Option<WorldName>,
+    /// `world.thumbnailImageUrl` (無ければ空)
+    pub world_thumb: IconUrl,
     pub user: UserFields,
     in_user: bool,
     in_world: bool,
@@ -234,6 +242,7 @@ impl FriendEvent {
                     let mut w = WorldId::new();
                     copy_str(&mut w, world.unwrap_or(""));
                     self.location = Some((in_game, w, place));
+                    copy_str(&mut self.location_raw, value);
                 }
                 "platform" => self.web = value == "web",
                 _ => {}
@@ -243,6 +252,9 @@ impl FriendEvent {
                 let mut n = WorldName::new();
                 copy_str(&mut n, value);
                 self.world_name = Some(n);
+            }
+            Event::Str { depth: 2, key: "thumbnailImageUrl", value, truncated: false } if self.in_world => {
+                copy_str(&mut self.world_thumb, value);
             }
             _ => {}
         }
@@ -257,16 +269,15 @@ impl FriendEvent {
         self.user.apply(&mut f);
         match kind {
             EventKind::Active => {
+                set_location(&mut f, "");
                 f.in_game = false;
-                f.world.clear();
                 f.place = Place::None;
             }
             EventKind::Online | EventKind::Location => {
-                if let Some((in_game, world, place)) = &self.location {
+                if let Some((in_game, _, _)) = &self.location {
+                    set_location(&mut f, &self.location_raw);
                     // friend-online は location が "offline" でもゲームに入った (読み込み中) 扱い
                     f.in_game = *in_game || (kind == EventKind::Online && !self.web);
-                    f.world = world.clone();
-                    f.place = *place;
                 } else if kind == EventKind::Online {
                     f.in_game = !self.web;
                 }
@@ -285,6 +296,7 @@ pub fn kind_label(kind: EventKind) -> &'static str {
         EventKind::Offline => "offline",
         EventKind::Location => "location",
         EventKind::Update => "update",
+        EventKind::MyLocation => "my-location",
         EventKind::Other => "other",
     }
 }
