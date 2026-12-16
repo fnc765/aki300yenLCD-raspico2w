@@ -75,6 +75,24 @@ cargo build --release --bin vrc_friends --features board-s12    # S12 以降の�
 picotool load -f -v -x target/thumbv8m.main-none-eabihf/release/vrc_friends
 ```
 
+## ticker との切り替え
+
+切り替えの仕組みは無く、別の bin として USB で書く (ticker の OTA には載せない)。
+
+- 入れる: `picotool load -f -v -x vrc_friends.elf` (S12 以降は `vrc_friends_s12.elf`)。今起動していない方の
+  A/B 区画に入り、1 回だけ FLASH_UPDATE でそちらが起動する。
+- 戻す: Release の `ticker-plain.uf2` を同じく `picotool load -f -v -x` で書く。
+- 電源を入れ直したときにどちらの区画が起動するかは IMAGE_DEF の版数で決まる。今は ticker と同じ版数
+  (Cargo の version を共有) なので確実ではない ([ota-setup.md](ota-setup.md))。
+- `vrc_friends` を書いた区画は、ticker の OTA で前の版が残っていた区画を上書きする。
+- data 区画は共存できる: ticker はセクタ 0 だけ (`persist`、Wi-Fi の写しと入れない版)、`vrc_friends` はセクタ 1〜最後。
+- WATCHDOG の SCRATCH1 を両方が使う (ticker は連続異常終了の回数、`vrc_friends` は再起動が続いた回数)。
+  切り替えた直後に ticker の回数が 0 に戻ることがある。
+
+## 実機での確かめ方
+
+ログは defmt の RTT (デバッグプローブが要る)。UART に流す口はまだ無い。
+
 ## まだ確かめていないこと
 
 - アイコンの取得 (リダイレクト先が TLS 1.3 で話せるか、画像が PNG で来るか) は実機で確かめる。
@@ -85,3 +103,5 @@ picotool load -f -v -x target/thumbv8m.main-none-eabihf/release/vrc_friends
 - 自分が今いるワールドと、その人数を出す。
 - フレンドがログインしたときの通知をわかりやすくする。
 - ワールドに移ってからの時間を出す。
+- ログを UART にも流す (実機でのデバッグ用)。
+- 版数を ticker とずらし、電源を入れ直したときにどちらが起動するか決まるようにする。
