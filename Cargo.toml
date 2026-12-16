@@ -5,6 +5,9 @@ version = "0.6.4"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+vrc-trust = { path = "vrc-trust" }
+embedded-tls = { version = "0.18", default-features = false, features = ["rsa"] }
+rand_chacha_03 = { package="rand_chacha", version="0.3", default-features=false }
 # Embassy core
 embassy-executor = { version = "0.9", features = ["arch-cortex-m", "executor-thread", "defmt"] }
 # imagedef-none: IMAGE_DEF は embassy ではなく本クレートの image_def モジュールで定義する

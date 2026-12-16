@@ -70,6 +70,8 @@ fn telemetry(args: core::fmt::Arguments<'_>) {
 macro_rules! trace {
     ($($args:tt)*) => { telemetry(format_args!($($args)*)) };
 }
+#[path = "vrc_friends/renew.rs"]
+mod renew;
 static REQUESTS: AtomicU32 = AtomicU32::new(0);
 
 
@@ -220,7 +222,7 @@ const DHCP_TIMEOUT: Duration = Duration::from_secs(20);
 /// ワールド名のキャッシュ
 const WORLDS_MAX: usize = 24;
 
-const HEAP_SIZE: usize = 16 * 1024;
+const HEAP_SIZE: usize = 8 * 1024;
 static mut HEAP_MEM: [MaybeUninit<u8>; HEAP_SIZE] = [MaybeUninit::uninit(); HEAP_SIZE];
 
 // ============================================================
@@ -260,6 +262,7 @@ impl embedded_nal_async::Dns for Dns4<'_> {
 }
 
 struct Net<'a> {
+    pins: Option<vrc_trust::Cache>,
     tcp: Tcp<'a>,
     dns: Dns4<'a>,
 }
@@ -268,7 +271,11 @@ impl<'a> Net<'a> {
     fn new(stack: Stack<'a>, state: &'a TcpState) -> Self {
         let mut tcp: Tcp<'a> = TcpClient::new(stack, state);
         tcp.set_timeout(Some(SOCKET_TIMEOUT));
-        Self { tcp, dns: Dns4(DnsSocket::new(stack)) }
+        Self { pins: None, tcp, dns: Dns4(DnsSocket::new(stack)) }
+    }
+
+    fn verify(&self, index: usize) -> TlsVerify<'_> {
+        TlsVerify::Certificate { ca: &self.pins.as_ref().unwrap().0[index].key, cert: None, key: None }
     }
 
     fn client<'c>(&'c self, rx: &'c mut [u8], tx: &'c mut [u8], verify: TlsVerify<'c>) -> HttpClient<'c, Tcp<'a>, Dns4<'a>> {
@@ -422,6 +429,15 @@ impl CallError {
     }
 }
 
+fn pinned_error(error: reqwless::Error) -> CallError {
+    use embedded_tls::TlsError;
+    if matches!(error, reqwless::Error::Tls(TlsError::InvalidSignature | TlsError::InvalidSignatureScheme | TlsError::InvalidCertificate)) {
+        trace!("TLS key mismatch, restarting for CA validation");
+        renew::reboot(true);
+    }
+    map_error(error)
+}
+
 fn map_error(error: reqwless::Error) -> CallError {
     defmt::warn!("http error: {:?}", defmt::Debug2Format(&error));
     match error {
@@ -460,8 +476,10 @@ async fn call(
     ];
     let headers = if cookie.is_some() { &all_headers[..] } else { &all_headers[..3] };
     // Only anonymous image requests can leave the pinned API endpoint.
-    let verify = if url.starts_with("https://api.vrchat.cloud/") {
-        pico2w_300yen_lcd::vrc::tls_verify()
+    let pinned = url.starts_with("https://api.vrchat.cloud/");
+    let on_connect = |e| if pinned { pinned_error(e) } else { map_error(e) };
+    let verify = if pinned {
+        net.verify(0)
     } else if cookie.is_none() && body.is_none() && url.starts_with("https://") {
         TlsVerify::None
     } else {
@@ -540,7 +558,7 @@ async fn call(
 
     match body {
         None => {
-            let mut handle = client.request(method, url.as_str()).await.map_err(map_error)?.headers(headers);
+            let mut handle = client.request(method, url.as_str()).await.map_err(on_connect)?.headers(headers);
             trace!("#{} send {}", id, endpoint);
             read_response!(handle.send(http_rx).await.map_err(map_error)?)
         }
@@ -548,7 +566,7 @@ async fn call(
             let mut handle = client
                 .request(method, url.as_str())
                 .await
-                .map_err(map_error)?
+                .map_err(on_connect)?
                 .headers(headers)
                 .content_type(ContentType::ApplicationJson)
                 .body(body);
@@ -666,6 +684,7 @@ async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     // 前回の異常終了の記録を読んでから、この起動の記録を始める。スタックを越えたら HardFault にする
     let crash = boot_trace::read().as_ref().and_then(last_crash);
+    let force = renew::requested();
     boot_trace::arm();
     supervisor::set_stack_limit();
     // Safety: HEAP_MEM は他から参照されない。init は 1 回だけ。
@@ -676,7 +695,7 @@ async fn main(spawner: Spawner) {
     #[cfg(feature = "board-s12")]
     let sd_miso = p.PIN_19;
     let credentials = match init_sd(sd_miso, p.PIN_26, p.PIN_27, p.PIN_28) {
-        Ok(volume_mgr) => read_credentials(&volume_mgr),
+        Ok(volume_mgr) => read_credentials(&volume_mgr).map(|c| (c, volume_mgr)),
         Err(message) => Err(message),
     };
 
@@ -762,7 +781,7 @@ async fn main(spawner: Spawner) {
     }
 
     progress(1, 0);
-    let creds = match credentials {
+    let (creds, sd) = match credentials {
         Ok(c) => c,
         Err(message) => {
             draw_message(&mut frame(&mut display), "Wi-Fi の設定が読めない", &[message, "SD に WIFI.TXT (1 行目 SSID、2 行目パスワード)"], RED);
@@ -804,7 +823,7 @@ async fn main(spawner: Spawner) {
     let png = PNG.init_with(PngIcon::new);
     let shared = SHARED.init(RefCell::new(Shared::new()));
     let tcp_state = TCP_STATE.init(TcpState::new());
-    let net = Net::new(stack, tcp_state);
+    let mut net = Net::new(stack, tcp_state);
     let mut last = Instant::now() - CALL_GAP;
     // RAM の中だけのログイン (data 区画が無いとき)
     let mut ram_token: Option<TokenRecord> = None;
@@ -839,6 +858,24 @@ async fn main(spawner: Spawner) {
             }
         }
 
+        if net.pins.is_none() {
+            draw_message(&mut frame(&mut display), TITLE, &["TLS certificate check"], CYAN);
+            display.present().await;
+            let buf = (&mut wsb.tls_rx[..vrc_trust::LEN]).try_into().unwrap();
+            match noinline(renew::prepare(stack, &net, rest, &sd, buf, force, &mut display)).await {
+                Ok((cache, deadline)) => {
+                    net.pins = Some(cache);
+                    spawner.spawn(renew::expiry(deadline)).unwrap();
+                }
+                Err(e) => {
+                    trace!("certificate check failed: {}", e);
+                    draw_message(&mut frame(&mut display), TITLE, &["TLS check failed", e, "Retry in 60s"], RED);
+                    display.present().await;
+                    Timer::after_secs(60).await;
+                    continue;
+                }
+            }
+        }
         progress(3, 0);
         // --- ログイン (保存したもの、無ければ QR) ---
         trace!("wifi ready");
@@ -1215,12 +1252,12 @@ async fn pipeline_session(
     }
 
     trace!("pipeline connecting");
-    let mut client = net.client(tls_rx, tls_tx, pico2w_300yen_lcd::vrc::tls_verify());
+    let mut client = net.client(tls_rx, tls_tx, net.verify(1));
     let connect = with_timeout(CALL_TIMEOUT, client.resource("https://pipeline.vrchat.cloud")).await;
     let mut resource = match connect {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
-            map_error(e);
+            pinned_error(e);
             return Session::Failed;
         }
         Err(_) => return Session::Failed,

@@ -75,13 +75,14 @@ mod write_buffer;
 pub use config::UnsecureProvider;
 pub use extensions::extension_data::signature_algorithms::SignatureScheme;
 pub use handshake::certificate_verify::CertificateVerify;
+pub use handshake::certificate::{CertificateRef, CertificateEntryRef};
 pub use rand_core::{CryptoRng, CryptoRngCore};
 
 #[cfg(feature = "webpki")]
 pub mod webpki;
 
 #[cfg(feature = "rustpki")]
-mod der_certificate;
+pub mod der_certificate;
 #[cfg(feature = "rustpki")]
 pub mod pki;
 
