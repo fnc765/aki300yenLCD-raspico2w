@@ -268,11 +268,7 @@ impl FriendEvent {
         }
         self.user.apply(&mut f);
         match kind {
-            EventKind::Active => {
-                set_location(&mut f, "");
-                f.in_game = false;
-                f.place = Place::None;
-            }
+            EventKind::Offline | EventKind::Active => set_location(&mut f, ""),
             EventKind::Online | EventKind::Location => {
                 if let Some((in_game, _, _)) = &self.location {
                     set_location(&mut f, &self.location_raw);

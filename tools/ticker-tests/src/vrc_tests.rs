@@ -698,10 +698,11 @@ fn clean_previews() {
             .map(|(i, n)| (n, fake_world(40, i as u32)))
             .collect();
     let mut c = next_cards(&s);
+    c.retain(|card| card.in_game);
     for card in &mut c {
         card.world_icon = worlds.iter().find(|(n, _)| *n == card.place).map(|(_, px)| IconRef { size: 40, px });
     }
-    let h = Head { online: 14, ..next_head() };
+    let h = Head { online: c.len(), ..next_head() };
     for (l, name) in [(CleanLayout::Grid6, "grid6"), (CleanLayout::Grid6Thumb, "grid6_thumb")] {
         for page in 0..clean::pages(l, &c) {
             let mut data = new_frame();

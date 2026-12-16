@@ -607,6 +607,7 @@ pub fn icon_request(url: &str) -> Option<IconRequest> {
 #[derive(Debug, Default)]
 pub struct FriendsReader {
     observed_at: u32,
+    game_only: bool,
     /// このページの件数
     pub entries: u16,
     /// このページで見たお気に入りの数 (上限で落ちた分も含む)
@@ -618,8 +619,9 @@ pub struct FriendsReader {
 }
 
 impl FriendsReader {
-    pub fn new(observed_at: u32) -> Self {
-        Self { observed_at, ..Self::default() }
+    /// 常時表示はゲーム内の人だけ。診断用の default は Web も含む。
+    pub fn in_game(observed_at: u32) -> Self {
+        Self { observed_at, game_only: true, ..Self::default() }
     }
 
     /// id と location の順に依存せず、確定したお気に入りの居場所だけを返す。
@@ -651,6 +653,10 @@ impl FriendsReader {
                 if favorites.contains(&self.current.id) {
                     self.location_ready = !self.location.is_empty();
                     self.matched = self.matched.saturating_add(1);
+                    // ページ件数は全員を数え、表示枠と画像取得はゲーム中の人だけに使う。
+                    if self.game_only && !self.current.in_game {
+                        return;
+                    }
                     self.user.apply(&mut self.current);
                     let mut f = core::mem::take(&mut self.current);
                     // 一覧にいれば書き換える (読み直しの途中で失敗しても、前の一覧が残るように)。

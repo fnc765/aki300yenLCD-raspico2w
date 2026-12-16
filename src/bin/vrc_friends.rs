@@ -1703,37 +1703,26 @@ fn apply_pipeline(payload: &mut [u8], shared: &RefCell<Shared>) {
     }
     let pos = s.friends.iter().position(|f| f.id == ev.user_id);
     defmt::info!("pipeline {} {} (listed {})", pipeline::kind_label(kind), ev.user_id.as_str(), pos.is_some());
-    match kind {
-        EventKind::Offline => {
-            if let Some(i) = pos {
-                went_offline(&mut s.offline, &s.friends[i], now);
-                s.friends.remove(i);
-                s.dirty = true;
-            }
-            return;
-        }
-        EventKind::Update if pos.is_none() => return,
-        _ => {}
+    if (kind == EventKind::Update && pos.is_none()) || !s.favorites.contains(&ev.user_id) {
+        return;
     }
-    if !s.favorites.contains(&ev.user_id) {
+    let mut merged = ev.merged(kind, pos.map(|i| &s.friends[i]));
+    if !merged.in_game {
+        if let Some(i) = pos {
+            went_offline(&mut s.offline, &s.friends[i], now);
+            s.friends.remove(i);
+            s.dirty = true;
+        }
         return;
     }
     s.back_online(&ev.user_id);
-    let mut merged = ev.merged(kind, pos.map(|i| &s.friends[i]));
     // pipeline が知らせてきた人はオンラインと確かめられた
     merged.stale = false;
     // 居場所が変わった時刻、ログインした時刻、見出しの知らせ
     merged.observe_location(pos.map(|i| &s.friends[i]), now);
-    match kind {
-        EventKind::Online => {
-            merged.online_at = now;
-            s.push_notice(&merged.id, NoticeKind::Online);
-        }
-        EventKind::Active if pos.is_none() => {
-            merged.online_at = now;
-            s.push_notice(&merged.id, NoticeKind::Active);
-        }
-        _ => {}
+    if kind == EventKind::Online {
+        merged.online_at = now;
+        s.push_notice(&merged.id, NoticeKind::Online);
     }
     match pos {
         Some(i) => s.friends[i] = merged,
@@ -2042,7 +2031,7 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
         for page in 0..FRIENDS_PAGES_MAX {
             path.clear();
             let _ = write!(path, "/auth/user/friends?offline=false&n={}&offset={}", FRIENDS_PAGE, page * FRIENDS_PAGE);
-            let mut reader = FriendsReader::new(now_s());
+            let mut reader = FriendsReader::in_game(now_s());
             let reply = call_api(last, net, bufs, Method::GET, &path, None, Some(cookie), |e| {
                 let mut s = shared.borrow_mut();
                 reader.on_event(e, &fresh, &mut s.friends);
@@ -2203,7 +2192,14 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                 let mut notice_changed = false;
                 // ボタンを押せば札を閉じる
                 let dismissed = notice_since.is_some() && core::mem::take(&mut s.next_page);
-                if dismissed || notice_since.is_some_and(|t| now >= t + popup) {
+                // 通知待ちの間にゲームを終了した人の札は出さない。
+                while s.notices.first().is_some_and(|(id, _)| !s.friends.iter().any(|f| f.id == *id)) {
+                    s.notices.remove(0);
+                    notice_since = None;
+                    notice_changed = true;
+                    next_flip = now + PAGE_EVERY;
+                }
+                if notice_since.is_some_and(|t| dismissed || now >= t + popup) {
                     if !s.notices.is_empty() {
                         s.notices.remove(0);
                     }

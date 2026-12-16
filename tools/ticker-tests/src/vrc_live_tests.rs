@@ -569,14 +569,14 @@ fn resync_keeps_times_seen_by_the_device() {
     assert!(fav.insert("usr_c"));
     let mut out = heapless::Vec::<OnlineFriend, ONLINE_MAX>::new();
     let list = r#"[{"id":"usr_b","displayName":"B","location":"wrld_a:1"},{"id":"usr_c","displayName":"C","location":"wrld_a:2"}]"#;
-    let mut r = FriendsReader::new(200);
+    let mut r = FriendsReader::in_game(200);
     scan(list, |e| r.on_event(e, &fav, &mut out));
     for f in out.iter_mut() {
         f.online_at = 100;
         assert_eq!(f.moved_at, 200);
     }
     let again = r#"[{"id":"usr_b","displayName":"B","location":"wrld_a:1"},{"id":"usr_c","displayName":"C","location":"wrld_a:3"}]"#;
-    let mut r = FriendsReader::new(500);
+    let mut r = FriendsReader::in_game(500);
     scan(again, |e| r.on_event(e, &fav, &mut out));
     let b = out.iter().find(|f| f.id == "usr_b").unwrap();
     let c = out.iter().find(|f| f.id == "usr_c").unwrap();
@@ -668,4 +668,42 @@ fn location_timer_tracks_first_observation_and_resets_on_travel() {
         assert_eq!(friend.moved_at, start);
         old = Some(friend);
     }
+}
+
+#[test]
+fn game_only_reader_counts_every_entry_but_keeps_only_players() {
+    let mut favorites = Favorites::default();
+    for id in ["usr_a", "usr_b", "usr_c", "usr_d", "usr_e"] {
+        favorites.insert(id);
+    }
+    let mut online = heapless::Vec::new();
+    let mut reader = FriendsReader::in_game(10);
+    scan(r#"[{"id":"usr_a","location":"offline","platform":"web"},
+             {"id":"usr_b","location":"","platform":"android"},
+             {"id":"usr_c","location":"private"},
+             {"id":"usr_d","location":"traveling"},
+             {"id":"usr_e","platform":"android","location":"wrld_x:1"}]"#,
+         |e| reader.on_event(e, &favorites, &mut online));
+    assert_eq!(reader.entries, 5);
+    assert_eq!(online.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["usr_c", "usr_d", "usr_e"]);
+    for f in &mut online { f.stale = true; }
+    let mut reader = FriendsReader::in_game(20);
+    scan(r#"[{"id":"usr_c","location":"offline"},{"id":"usr_e","location":"wrld_x:1"}]"#,
+         |e| reader.on_event(e, &favorites, &mut online));
+    online.retain(|f| !f.stale);
+    assert_eq!(online.len(), 1);
+    assert_eq!(online[0].id.as_str(), "usr_e");
+}
+
+#[test]
+fn pipeline_only_keeps_people_still_in_game() {
+    let mut base = OnlineFriend::default();
+    set_location(&mut base, "wrld_y:1");
+    let (k, ev) = event_of(r#"{"type":"friend-online","content":"{\"userId\":\"usr_a\",\"platform\":\"web\",\"location\":\"offline\"}"}"#);
+    assert!(!ev.merged(k, None).in_game);
+    for kind in [EventKind::Active, EventKind::Offline, EventKind::Location] {
+        assert!(!ev.merged(kind, Some(&base)).in_game);
+    }
+    let (k, ev) = event_of(r#"{"type":"friend-online","content":"{\"userId\":\"usr_a\",\"platform\":\"android\",\"location\":\"private\"}"}"#);
+    assert!(ev.merged(k, None).in_game);
 }
