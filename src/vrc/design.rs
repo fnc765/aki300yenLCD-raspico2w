@@ -62,7 +62,7 @@ pub struct IconRef<'a> {
 }
 
 /// 1 人分
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Card<'a> {
     pub name: &'a str,
     pub status: UserStatus,
@@ -73,6 +73,16 @@ pub struct Card<'a> {
     /// 一言 (statusDescription)。空なら出さない
     pub note: &'a str,
     pub icon: Option<IconRef<'a>>,
+    /// 同じインスタンスかを比べる鍵 (0 = 分からない / プライベート / Web)
+    pub instance: u32,
+    /// インスタンスの人数と定員 (`GET /instances/…`、取れていなければ None)
+    pub users: Option<(u16, u16)>,
+    /// 今の場所に移ってからの分 (端末が移動を見ていなければ None)
+    pub since_min: Option<u16>,
+    /// 自分と同じインスタンスにいる
+    pub with_me: bool,
+    /// ログインしたばかり (目印を付ける)
+    pub fresh: bool,
 }
 
 /// 接続の状態 (見出しの右端)
@@ -127,12 +137,12 @@ fn text(f: &mut Frame<'_>, s: &str, x: i32, y: i32, right: i32, c: u16) -> i32 {
     f.text(s, x, y, right, c)
 }
 
-fn text_width(s: &str) -> i32 {
+pub(crate) fn text_width(s: &str) -> i32 {
     shinonome::text_width(s) as i32
 }
 
 /// 幅に収まらなければ末尾を「…」にした文字列
-fn fit<const N: usize>(s: &str, width: i32) -> String<N> {
+pub(crate) fn fit<const N: usize>(s: &str, width: i32) -> String<N> {
     let mut out: String<N> = String::new();
     if text_width(s) <= width {
         let _ = out.push_str(s);
@@ -155,7 +165,7 @@ fn fit<const N: usize>(s: &str, width: i32) -> String<N> {
 }
 
 /// 中央揃え
-fn text_center(f: &mut Frame<'_>, s: &str, cx: i32, y: i32, width: i32, c: u16) {
+pub(crate) fn text_center(f: &mut Frame<'_>, s: &str, cx: i32, y: i32, width: i32, c: u16) {
     let t: String<96> = fit(s, width);
     let w = text_width(&t);
     text(f, &t, cx - w / 2, y, cx + width / 2 + 1, c);
@@ -237,7 +247,7 @@ fn initial_color(name: &str) -> u16 {
 }
 
 /// 小さな丸 (状態の点)
-fn dot(f: &mut Frame<'_>, cx: i32, cy: i32, r: i32, c: u16) {
+pub(crate) fn dot(f: &mut Frame<'_>, cx: i32, cy: i32, r: i32, c: u16) {
     for y in -r..=r {
         for x in -r..=r {
             let d = x * x + y * y;

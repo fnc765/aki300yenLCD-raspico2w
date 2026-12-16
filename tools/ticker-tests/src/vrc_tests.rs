@@ -441,6 +441,7 @@ fn cards(s: &[Sample]) -> Vec<Card<'_>> {
             place: s.place,
             note: s.note,
             icon: s.icon.as_ref().map(|px| IconRef { size: 64, px }),
+            ..Card::default()
         })
         .collect()
 }
@@ -486,4 +487,125 @@ fn design_previews() {
     let mut data = new_frame();
     design::draw(&mut Frame(&mut data), Design::Tiles, &syncing, &[], 0);
     save_ppm("design_empty_syncing", &data);
+}
+
+// ------------------------------------------------------------
+// 次の画面の案 (`vrc::layouts`)。居場所・人数・時間・NEW は作り物
+// ------------------------------------------------------------
+
+use crate::vrc::layouts::{self, Head, Layout, MePlace, NoticeKind};
+
+struct Next {
+    name: &'static str,
+    status: UserStatus,
+    in_game: bool,
+    place: &'static str,
+    note: &'static str,
+    instance: u32,
+    users: Option<(u16, u16)>,
+    since: Option<u16>,
+    fresh: bool,
+}
+
+fn next_samples() -> Vec<(Next, Vec<u16>)> {
+    use UserStatus::*;
+    let bc = Some((12, 32));
+    let rows = [
+        Next { name: "Mikan", status: JoinMe, in_game: true, place: "The Black Cat", note: "みんなおいで〜", instance: 1, users: bc, since: Some(42), fresh: false },
+        Next { name: "Sora_7", status: JoinMe, in_game: true, place: "The Black Cat", note: "", instance: 1, users: bc, since: Some(8), fresh: false },
+        Next { name: "Rin", status: Active, in_game: true, place: "The Black Cat", note: "", instance: 1, users: bc, since: Some(2), fresh: true },
+        Next { name: "Kurogane", status: Active, in_game: true, place: "Midnight Rooftop", note: "", instance: 2, users: Some((6, 16)), since: Some(75), fresh: false },
+        Next { name: "Yuzu", status: AskMe, in_game: true, place: "Movie & Chill", note: "映画見てる", instance: 3, users: Some((3, 12)), since: Some(130), fresh: false },
+        Next { name: "Tsukimi Dango", status: AskMe, in_game: true, place: "Movie & Chill", note: "声かけてね", instance: 3, users: Some((3, 12)), since: None, fresh: false },
+        Next { name: "ねこまた", status: Active, in_game: true, place: "プライベート", note: "作業中", instance: 0, users: None, since: Some(25), fresh: false },
+        Next { name: "Aoi.", status: Busy, in_game: true, place: "プライベート", note: "撮影中", instance: 0, users: None, since: None, fresh: false },
+        Next { name: "Shiro", status: Active, in_game: false, place: "", note: "スマホから", instance: 0, users: None, since: None, fresh: true },
+    ];
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, r)| (r, fake_icon(64, (i as u32 * 47 + 10) % 360, i as u32)))
+        .collect()
+}
+
+fn next_cards(s: &[(Next, Vec<u16>)]) -> Vec<Card<'_>> {
+    s.iter()
+        .map(|(n, px)| Card {
+            name: n.name,
+            status: n.status,
+            in_game: n.in_game,
+            place: n.place,
+            note: n.note,
+            icon: Some(IconRef { size: 64, px }),
+            instance: n.instance,
+            users: n.users,
+            since_min: n.since,
+            with_me: n.instance == 1,
+            fresh: n.fresh,
+        })
+        .collect()
+}
+
+fn next_head() -> Head<'static> {
+    Head {
+        online: 9,
+        favorites: 18,
+        link: Link::Live,
+        me: MePlace { world: "The Black Cat", users: Some((12, 32)), since_min: Some(25), instance: 1 },
+    }
+}
+
+#[test]
+fn layouts_render_every_page_without_panicking() {
+    let s = next_samples();
+    let c = next_cards(&s);
+    for take in [0usize, 1, 3, 9] {
+        for l in Layout::ALL {
+            for page in 0..layouts::pages(l, &c[..take], 1) + 1 {
+                for phase in 0..2 {
+                    let mut data = new_frame();
+                    layouts::draw(&mut Frame(&mut data), l, &next_head(), &c[..take], page, phase);
+                }
+            }
+        }
+    }
+    let mut data = new_frame();
+    for k in [NoticeKind::Online, NoticeKind::Active, NoticeKind::Offline] {
+        layouts::draw_banner(&mut Frame(&mut data), &c[0], k);
+        layouts::draw_spotlight_notice(&mut Frame(&mut data), &c[0], k);
+    }
+}
+
+#[test]
+fn since_and_users_labels() {
+    assert_eq!(layouts::since_long(8).as_str(), "8分");
+    assert_eq!(layouts::since_long(60).as_str(), "1時間");
+    assert_eq!(layouts::since_long(75).as_str(), "1時間15分");
+    assert_eq!(layouts::since_short(75).as_str(), "1h15");
+    assert_eq!(layouts::users_label((12, 32)).as_str(), "12/32人");
+    assert_eq!(layouts::users_label((3, 0)).as_str(), "3人");
+}
+
+#[test]
+fn layout_previews() {
+    let s = next_samples();
+    let c = next_cards(&s);
+    let h = next_head();
+    for (l, name) in [(Layout::TilesPlus, "a_tiles"), (Layout::Worlds, "b_worlds"), (Layout::Trio, "c_trio")] {
+        for page in 0..2 {
+            let mut data = new_frame();
+            layouts::draw(&mut Frame(&mut data), l, &h, &c, page, 0);
+            save_ppm(&format!("next_{name}_{page}"), &data);
+        }
+    }
+    let mut data = new_frame();
+    layouts::draw(&mut Frame(&mut data), Layout::TilesPlus, &h, &c, 0, 1);
+    save_ppm("next_a_tiles_0_phase1", &data);
+    // 通知: 帯 (A の上に) と全体
+    let mut data = new_frame();
+    layouts::draw(&mut Frame(&mut data), Layout::TilesPlus, &h, &c, 0, 0);
+    layouts::draw_banner(&mut Frame(&mut data), &c[2], NoticeKind::Online);
+    save_ppm("next_notice_banner", &data);
+    let mut data = new_frame();
+    layouts::draw_spotlight_notice(&mut Frame(&mut data), &c[2], NoticeKind::Online);
+    save_ppm("next_notice_full", &data);
 }

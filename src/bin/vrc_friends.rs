@@ -1571,7 +1571,7 @@ fn draw_tiles(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize) {
             Some(w) => (w, ""),
             None => (fr.place.label(), fr.note.as_str()),
         };
-        let _ = cards.push(Card { name: &fr.name, status: fr.status, in_game: fr.in_game, place, note, icon });
+        let _ = cards.push(Card { name: &fr.name, status: fr.status, in_game: fr.in_game, place, note, icon, ..Card::default() });
     }
     let header = Header { online: s.friends.len(), favorites: s.favorites.ids.len(), me: &s.me, link: s.link };
     design::draw(f, Design::Tiles, &header, &cards, page);
