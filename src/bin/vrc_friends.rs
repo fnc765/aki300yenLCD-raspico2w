@@ -747,6 +747,9 @@ async fn main(spawner: Spawner) {
     let (usb, class) = build_logged_usb_device(UsbDriver::new(p.USB, Irqs), "VRChat friends");
     spawner.spawn(usb_task(usb, class)).unwrap();
     trace!("boot vrc_friends {} crash={}", env!("CARGO_PKG_VERSION"), crash.is_some());
+    if let Some(reason) = &crash {
+        trace!("previous fault {}", reason.as_str());
+    }
 
     let mut flash: OtaFlash = Flash::new_blocking(p.FLASH);
     let area = DataArea::find();
@@ -816,12 +819,19 @@ async fn main(spawner: Spawner) {
                 let _ = write!(line, "{} に接続中…", ascii_label::<32>(creds.ssid.as_bytes()));
                 draw_message(&mut frame(&mut display), TITLE, &[&line], CYAN);
                 display.present().await;
-                if control.join(creds.ssid.as_str(), creds.join_options()).await.is_ok()
-                    && with_timeout(DHCP_TIMEOUT, stack.wait_config_up()).await.is_ok()
-                {
-                    break;
+                match control.join(creds.ssid.as_str(), creds.join_options()).await {
+                    Ok(()) => {
+                        if with_timeout(DHCP_TIMEOUT, wifi::wait_ipv4(stack)).await.is_ok() {
+                            break;
+                        }
+                        // Same recovery as ticker: release the association before another join.
+                        trace!("DHCP timeout, leaving AP");
+                        if with_timeout(Duration::from_secs(2), control.leave()).await.is_err() {
+                            trace!("wifi leave timed out");
+                        }
+                    }
+                    Err(e) => trace!("wifi join failed status={}", e.status),
                 }
-                trace!("wifi join or DHCP failed");
                 draw_message(&mut frame(&mut display), "Wi-Fi につながらない", &["しばらくしてやり直すね"], RED);
                 display.present().await;
                 Timer::after(retry).await;
