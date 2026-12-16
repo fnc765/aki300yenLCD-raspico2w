@@ -8,7 +8,7 @@
 //! 3. REST でお気に入り (`/favorites?type=friend`) とオンラインのフレンド (`/auth/user/friends`) を読む。
 //!    30 分ごと (と、pipeline が 1 分以上切れたあと) に読み直す
 //! 4. pipeline (`wss://pipeline.vrchat.cloud/?authToken=…`) で出入り・居場所・状態の変化をすぐ受ける
-//! 5. アイコンは `/image/file_…/<版>/128` を取り、PNG を 40 px に縮めて data 区画にキャッシュする。
+//! 5. アイコンは `/image/file_…/<版>/128` を取り、PNG を 40 px に縮めて data 区画または SD にキャッシュする。
 //!    ワールド名は `/worlds/{id}` を少しずつ読む
 //! 6. 画面は 3×2 の 6 人ずつ (8 秒ごとにページを送る)。各枠の背景はその人がいるワールドの絵を暗くしたもの。
 //!    見出しに時計・前回ログイン・人数、各枠に名前・ワールド・移ってからの時間・インスタンスの人数。
@@ -1024,14 +1024,6 @@ async fn main(spawner: Spawner) {
     let mut flash: OtaFlash = Flash::new_blocking(p.FLASH);
     let area = DataArea::find();
     let icons = ICONS.init(RefCell::new(IconCache::new()));
-    if let Some(area) = &area {
-        icons.borrow_mut().scan(area);
-        defmt::info!("data area {:?}, icons cached {}/{}", area, icons.borrow().cached(), icons.borrow().slots());
-    } else {
-        defmt::warn!("no data partition: login on SD, image cache disabled");
-    }
-
-    trace!("image cache slots={} cached={}", icons.borrow().slots(), icons.borrow().cached());
     progress(1, 0);
     let (creds, sd) = match credentials {
         Ok(c) => c,
@@ -1044,6 +1036,12 @@ async fn main(spawner: Spawner) {
         }
     };
 
+    if let Some(area) = &area {
+        icons.borrow_mut().scan(area);
+    } else if let Err(e) = icons.borrow_mut().scan_sd(&sd) {
+        trace!("image cache failed: {}", e);
+    }
+    trace!("image cache slots={} cached={}", icons.borrow().slots(), icons.borrow().cached());
     let pio1 = Pio::new(p.PIO1, Irqs);
     let wifi::Network { stack, mut control, .. } = wifi::start(
         &spawner,
@@ -1227,6 +1225,7 @@ async fn main(spawner: Spawner) {
             &cookie,
             shared,
             icons,
+            &sd,
             &mut flash,
             png,
             &mut display,
@@ -1260,6 +1259,7 @@ async fn session(
     cookie: &str,
     shared: &RefCell<Shared>,
     icons: &RefCell<IconCache>,
+    sd: &SdVolumeManager,
     flash: &mut OtaFlash,
     png: &mut PngIcon,
     display: &mut Display,
@@ -1267,8 +1267,8 @@ async fn session(
 ) -> End {
     let result = select4(
         noinline(pipeline_loop(net, wsb, pipe_token, shared, stack)),
-        noinline(rest_loop(net, rest, last, cookie, shared, icons, flash, png)),
-        noinline(display_loop(display, shared, icons)),
+        noinline(rest_loop(net, rest, last, cookie, shared, icons, sd, flash, png)),
+        noinline(display_loop(display, shared, icons, sd)),
         #[cfg(feature = "board-s12")]
         noinline(button_loop(button, shared)),
         #[cfg(not(feature = "board-s12"))]
@@ -1773,6 +1773,7 @@ async fn rest_loop(
     cookie: &str,
     shared: &RefCell<Shared>,
     icons: &RefCell<IconCache>,
+    sd: &SdVolumeManager,
     flash: &mut OtaFlash,
     png: &mut PngIcon,
 ) -> End {
@@ -1813,7 +1814,7 @@ async fn rest_loop(
             let c = icons.borrow();
             s.friends.iter().find_map(|f| {
                 let r = api::icon_request(&f.icon)?;
-                (c.find(&r.key).is_none() && !c.is_failed(&r.key)).then_some((r, f.icon.clone()))
+                (c.index(&r.key).is_none() && !c.is_failed(&r.key)).then_some((r, f.icon.clone()))
             }).filter(|_| c.has_spare(|key| avatar_in_use(&s, key)))
         };
         if let Some((request, url)) = icon_job {
@@ -1822,10 +1823,10 @@ async fn rest_loop(
                     let s = shared.borrow();
                     let in_use = |key: &str| avatar_in_use(&s, key);
                     let mut c = icons.borrow_mut();
-                    match c.store(flash, &request.key, pixels, in_use, &mut bufs.http_rx[..ICON_SLOT_LEN]) {
+                    match c.store(sd, flash, &request.key, pixels, in_use, &mut bufs.http_rx[..ICON_SLOT_LEN]) {
                         Ok(()) => trace!("avatar cached"),
                         Err(e) => {
-                            defmt::warn!("icon store: {}", e);
+                            trace!("avatar store failed: {}", e);
                             c.mark_failed(&request.key);
                         }
                     }
@@ -1869,7 +1870,7 @@ async fn rest_loop(
                 .find_map(|f| {
                     let w = s.world(&f.world)?;
                     let r = api::icon_request(&w.thumb)?;
-                    (c.find(&r.key).is_none() && !c.is_failed(&r.key)).then_some((r, w.thumb.clone()))
+                    (c.index(&r.key).is_none() && !c.is_failed(&r.key)).then_some((r, w.thumb.clone()))
                 })
                 .filter(|_| c.has_spare(|key| image_in_use(&s, key)))
         };
@@ -1879,8 +1880,8 @@ async fn rest_loop(
                     let s = shared.borrow();
                     let in_use = |key: &str| image_in_use(&s, key);
                     let mut c = icons.borrow_mut();
-                    if let Err(e) = c.store(flash, &request.key, pixels, in_use, &mut bufs.http_rx[..ICON_SLOT_LEN]) {
-                        defmt::warn!("thumb store: {}", e);
+                    if let Err(e) = c.store(sd, flash, &request.key, pixels, in_use, &mut bufs.http_rx[..ICON_SLOT_LEN]) {
+                        trace!("thumbnail store failed: {}", e);
                         c.mark_failed(&request.key);
                     } else {
                         trace!("thumbnail cached");
@@ -2114,13 +2115,13 @@ async fn fetch_icon<'p>(
         match result {
             Ok(Reply { status: 200, .. }) => {
                 if let Some(e) = error {
-                    defmt::warn!("icon {}: {:?}", request.key.as_str(), defmt::Debug2Format(&e));
+                    trace!("image decode failed: {:?}", e);
                     return Err(Fail::Other);
                 }
                 return match png.finish() {
                     Ok(_) => Ok(png.finish().map_err(|_| Fail::Other)?),
                     Err(e) => {
-                        defmt::warn!("icon {}: {:?}", request.key.as_str(), defmt::Debug2Format(&e));
+                        trace!("image decode failed: {:?}", e);
                         Err(Fail::Other)
                     }
                 };
@@ -2136,7 +2137,7 @@ async fn fetch_icon<'p>(
                 return Err(Fail::Other);
             }
             Err(e) => {
-                defmt::warn!("icon {}: {}", request.key.as_str(), e);
+                trace!("image request failed: {:?}", e);
                 return Err(Fail::Other);
             }
         }
@@ -2148,12 +2149,13 @@ async fn fetch_icon<'p>(
 // 画面
 // ============================================================
 
-async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &RefCell<IconCache>) -> core::convert::Infallible {
+async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &RefCell<IconCache>, sd: &SdVolumeManager) -> core::convert::Infallible {
     let mut page = 0usize;
     let mut next_flip = Instant::now() + PAGE_EVERY;
     let mut next_redraw = Instant::now() + REDRAW_EVERY;
     // 今出しているログインの札を出し始めた時刻
     let mut notice_since: Option<Instant> = None;
+    let mut popup_drawn = false;
     let mut showing_loading = false;
     // 最後に描いた時計の分 (変わったら描き直す)
     let mut drawn_minute: Option<(u8, u8)> = None;
@@ -2205,9 +2207,12 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                 let flip = notice_since.is_none() && (now >= next_flip || s.next_page);
                 let minute = clock_now().map(|c| (c.hour, c.minute));
                 let tick = now >= next_redraw || minute != drawn_minute;
-                if !(s.dirty || flip || tick || notice_changed || notice_since.is_some()) {
+                // The popup stays still for most of its lifetime. Avoid rereading the SD on every tick.
+                let stationary = notice_since.is_some_and(|t| clean::popup_stationary((now - t).as_millis() as u32));
+                if !(s.dirty || flip || tick || notice_changed || (notice_since.is_some() && !(stationary && popup_drawn))) {
                     continue;
                 }
+                popup_drawn = stationary;
                 if flip {
                     page = page.wrapping_add(1);
                     next_flip = now + PAGE_EVERY;
@@ -2220,7 +2225,7 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                     let ms = now.saturating_duration_since(t).as_millis().min(u64::from(u32::MAX)) as u32;
                     s.notices.first().map(|(id, kind)| (id.clone(), *kind, ms))
                 });
-                page = draw_friends(&mut frame(display), &s, &icons.borrow(), page, notice.as_ref());
+                page = draw_friends(&mut frame(display), &s, &icons.borrow(), sd, page, notice.as_ref());
             }
         }
         display.present().await;
@@ -2232,14 +2237,10 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
 }
 
 /// 6 人ずつの画面 (案C) を描く。描いたページ (ページ数で丸めたもの) を返す
-fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize, notice: Option<&(UserId, NoticeKind, u32)>) -> usize {
+#[inline(never)]
+fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, sd: &SdVolumeManager, page: usize, notice: Option<&(UserId, NoticeKind, u32)>) -> usize {
     let now = now_s();
     let minutes = |t: u32| (t != 0).then(|| (now.saturating_sub(t) / 60).min(u32::from(u16::MAX)) as u16);
-    let image = |url: &str| {
-        api::icon_request(url)
-            .and_then(|r| icons.find(&r.key))
-            .map(|px| IconRef { size: ICON_SIZE as u16, px })
-    };
     let my_instance = s.my_instance();
     let mut cards: Vec<Card<'_>, ONLINE_MAX> = Vec::new();
     for fr in &s.friends {
@@ -2255,13 +2256,13 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize, n
             in_game: fr.in_game,
             place,
             note,
-            icon: image(&fr.icon),
+            icon: None,
             instance: fr.instance,
             users: s.users_of(fr.instance),
             since_min: if fr.in_game { minutes(fr.moved_at) } else { None },
             with_me: fr.instance != 0 && fr.instance == my_instance,
             fresh: fr.online_at != 0 && now.saturating_sub(fr.online_at) < FRESH_SECS,
-            world_icon: world.and_then(|w| image(&w.thumb)),
+            world_icon: None,
         });
     }
     // 見出しの左: 自分の居場所 (分からない / ゲームの外は空)
@@ -2284,34 +2285,58 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize, n
             instance: my_instance,
         },
     };
-    let pages = clean::pages(LAYOUT, &cards);
-    let page = page % pages;
-    if cards.is_empty() {
-        // 誰もいなければ、最近オフラインになった人を灰色で (同じ入れ物を使い回してスタックを節約)
-        for o in s.offline.iter().filter(|o| s.favorites.ids.contains(&o.id)) {
-            let _ = cards.push(Card {
+    let offline = s.friends.is_empty();
+    let page = clean::begin_grid(f, LAYOUT, &head, &cards, page, s.offline.iter().any(|o| s.favorites.ids.contains(&o.id)));
+    let mut avatar = [0; ICON_SIZE * ICON_SIZE];
+    let mut background = [0; ICON_SIZE * ICON_SIZE];
+    if offline {
+        for (i, o) in s.offline.iter().filter(|o| s.favorites.ids.contains(&o.id)).enumerate() {
+            let icon = icons.index_hash(o.icon).and_then(|idx| icons.load(sd, idx, &mut avatar));
+            let card = Card {
                 name: &o.name,
                 status: api::UserStatus::Offline,
-                in_game: false,
-                place: "",
-                note: "",
-                icon: (o.icon != 0).then(|| icons.find_hash(o.icon)).flatten().map(|px| IconRef { size: ICON_SIZE as u16, px }),
-                instance: 0,
-                users: None,
+                icon: icon.map(|px| IconRef { size: ICON_SIZE as u16, px }),
                 since_min: minutes(o.at),
-                with_me: false,
-                fresh: false,
-                world_icon: None,
-            });
+                ..Default::default()
+            };
+            clean::draw_offline_cell(f, i, &card);
         }
-        clean::draw_with_offline(f, LAYOUT, &head, &[], &cards, 0);
         return 0;
     }
-    clean::draw(f, LAYOUT, &head, &cards, page);
+    let index = |url: &str| api::icon_request(url).and_then(|r| icons.index(&r.key));
+    let mut avatars = 0;
+    let mut thumbs = 0;
+    let mut draw = |i: usize, popup: Option<(&NoticeKind, u32)>| {
+        let fr = &s.friends[i];
+        let mut card = cards[i];
+        if let Some(idx) = index(&fr.icon)
+            && let Some(px) = icons.load(sd, idx, &mut avatar)
+        {
+            card.icon = Some(IconRef { size: ICON_SIZE as u16, px });
+            avatars += 1;
+        }
+        if let Some(idx) = s.world(&fr.world).and_then(|w| index(&w.thumb))
+            && let Some(px) = icons.load(sd, idx, &mut background)
+        {
+            card.world_icon = Some(IconRef { size: ICON_SIZE as u16, px });
+            thumbs += 1;
+        }
+        if let Some((kind, ms)) = popup {
+            clean::draw_login_popup(f, &card, *kind, ms);
+        } else {
+            clean::draw_grid6_cell(f, i % clean::GRID6_PER_PAGE, &card, true);
+        }
+    };
+    let first = page * clean::GRID6_PER_PAGE;
+    for i in first..cards.len().min(first + clean::GRID6_PER_PAGE) {
+        draw(i, None);
+    }
     if let Some((id, kind, ms)) = notice
         && let Some(i) = s.friends.iter().position(|fr| fr.id == *id)
     {
-        clean::draw_login_popup(f, &cards[i], *kind, *ms);
+        draw(i, Some((kind, *ms)));
+    } else {
+        trace!("draw page={} avatars={} backgrounds={}", page + 1, avatars, thumbs);
     }
     page
 }

@@ -7,6 +7,10 @@
 //! 読み出しはキャッシュを通らない `0x1C00_0000` の窓から (書いた直後でも古い内容が見えない)。
 
 use heapless::Vec;
+use crate::sdcard::{SdVolumeManager, set_fast, with_deadline};
+use embedded_sdmmc::{Mode, VolumeIdx};
+
+const CACHE_FILE: &str = "VRCIMG.BIN";
 
 use super::api::fnv1a;
 use super::store::{ICON_HEADER_LEN, ICON_PIXELS, ICON_SLOT_LEN, IconSlot, TOKEN_RECORD_LEN, TokenRecord, pick_slot};
@@ -74,7 +78,7 @@ pub fn erase_token(flash: &mut OtaFlash, area: &DataArea) -> Result<(), &'static
     flash.blocking_erase(offset, offset + SECTOR).map_err(|_| "erase failed")
 }
 
-/// アイコンのキャッシュ (見出しだけを RAM に置き、画素はフラッシュの窓から直接読む)
+/// 見出しは RAM に持ち、画素は data 区画または SD から読む。
 pub struct IconCache {
     first: u32,
     count: usize,
@@ -120,18 +124,59 @@ impl IconCache {
         unsafe { core::slice::from_raw_parts((XIP_NOTRANSLATE_BASE + offset + ICON_HEADER_LEN as u32) as *const u8, ICON_PIXELS * 2) }
     }
 
-    /// 鍵のアイコン (40×40 の RGB565、フラッシュの窓を直接指す)
-    pub fn find(&self, key: &str) -> Option<&'static [u16]> {
-        let i = self.slots[..self.count].iter().position(|s| s.as_ref().is_some_and(|s| s.key.as_str() == key))?;
-        Some(self.pixels(i))
+    /// Standalone boards have no data partition. Keep the same slot format on SD.
+    #[inline(never)]
+    pub fn scan_sd(&mut self, sd: &SdVolumeManager) -> Result<(), &'static str> {
+        set_fast(sd, true);
+        let result = with_deadline(8000, || {
+            let volume = sd.open_volume(VolumeIdx(0)).map_err(|_| "SD volume")?;
+            let root = volume.open_root_dir().map_err(|_| "SD root")?;
+            let file = root.open_file_in_dir(CACHE_FILE, Mode::ReadWriteCreateOrAppend).map_err(|_| "SD cache open")?;
+            file.seek_from_start(0).map_err(|_| "SD seek")?;
+            let mut buf = [0u8; ICON_SLOT_LEN];
+            for slot in &mut self.slots {
+                if file.read(&mut buf).map_err(|_| "SD cache read")? != buf.len() {
+                    break;
+                }
+                *slot = IconSlot::decode(&buf).filter(|s| super::store::crc32(&buf[ICON_HEADER_LEN..]) == s.crc);
+                if let Some(s) = slot {
+                    self.seq = self.seq.max(s.seq.wrapping_add(1));
+                }
+            }
+            self.count = MAX_ICON_SLOTS;
+            Ok(())
+        });
+        set_fast(sd, false);
+        result
     }
 
-    /// 鍵の hash ([`crate::vrc::api::fnv1a`]) でアイコンを探す (鍵そのものを持っておけないとき用)
-    pub fn find_hash(&self, hash: u32) -> Option<&'static [u16]> {
-        let i = self.slots[..self.count]
-            .iter()
-            .position(|s| s.as_ref().is_some_and(|s| crate::vrc::api::fnv1a(s.key.as_bytes()) == hash))?;
-        Some(self.pixels(i))
+    pub fn index(&self, key: &str) -> Option<usize> {
+        self.slots[..self.count].iter().position(|s| s.as_ref().is_some_and(|s| s.key.as_str() == key))
+    }
+
+    pub fn index_hash(&self, hash: u32) -> Option<usize> {
+        self.slots[..self.count].iter().position(|s| s.as_ref().is_some_and(|s| fnv1a(s.key.as_bytes()) == hash))
+    }
+
+    /// Only one tile's pixels need to be resident at a time.
+    #[inline(never)]
+    pub fn load<'a>(&self, sd: &SdVolumeManager, i: usize, out: &'a mut [u16; ICON_PIXELS]) -> Option<&'a [u16]> {
+        let slot = self.slots.get(i)?.as_ref()?;
+        if self.first != 0 {
+            return Some(self.pixels(i));
+        }
+        set_fast(sd, true);
+        let result = with_deadline(1500, || {
+            let volume = sd.open_volume(VolumeIdx(0)).ok()?;
+            let root = volume.open_root_dir().ok()?;
+            let file = root.open_file_in_dir(CACHE_FILE, Mode::ReadOnly).ok()?;
+            file.seek_from_start((i * ICON_SLOT_LEN + ICON_HEADER_LEN) as u32).ok()?;
+            let mut buf = [0u8; ICON_PIXELS * 2];
+            (file.read(&mut buf).ok()? == buf.len() && slot.pixels_ok(&buf, out)).then_some(())
+        });
+        set_fast(sd, false);
+        result?;
+        Some(out)
     }
 
     fn pixels(&self, i: usize) -> &'static [u16] {
@@ -163,8 +208,10 @@ impl IconCache {
 
     /// アイコンを書く。`in_use` は今いる人のアイコンの鍵か (そのスロットはなるべく残す)。
     /// `buf` は [`ICON_SLOT_LEN`] 以上の作業用
+    #[allow(clippy::too_many_arguments)]
     pub fn store(
         &mut self,
+        sd: &SdVolumeManager,
         flash: &mut OtaFlash,
         key: &str,
         pixels: &[u16; ICON_PIXELS],
@@ -178,6 +225,19 @@ impl IconCache {
         let offset = self.first + i as u32 * SECTOR;
         let len = IconSlot::encode(key, self.seq, pixels, buf);
         self.slots[i] = None;
+        if self.first == 0 {
+            with_deadline(4000, || {
+                let volume = sd.open_volume(VolumeIdx(0)).map_err(|_| "SD volume")?;
+                let root = volume.open_root_dir().map_err(|_| "SD root")?;
+                let file = root.open_file_in_dir(CACHE_FILE, Mode::ReadWriteAppend).map_err(|_| "SD open")?;
+                file.seek_from_start((i * ICON_SLOT_LEN) as u32).map_err(|_| "SD seek")?;
+                file.write(&buf[..len]).map_err(|_| "SD write")?;
+                file.close().map_err(|_| "SD close")
+            })?;
+            self.slots[i] = IconSlot::decode(buf);
+            self.seq = self.seq.wrapping_add(1);
+            return Ok(());
+        }
         flash.blocking_erase(offset, offset + SECTOR).map_err(|_| "erase failed")?;
         flash.blocking_write(offset, &buf[..len]).map_err(|_| "write failed")?;
         let mut head = [0u8; ICON_HEADER_LEN];

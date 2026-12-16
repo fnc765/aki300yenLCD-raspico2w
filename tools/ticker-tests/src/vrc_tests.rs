@@ -896,3 +896,44 @@ fn certificate_messages_fit_display() {
         save_ppm(name, &data);
     }
 }
+
+#[test]
+fn streamed_tiles_show_both_images_and_reuse_the_same_buffers() {
+    use crate::vrc::store::{ICON_HEADER_LEN, ICON_PIXELS, ICON_SLOT_LEN, IconSlot};
+    let samples = next_samples();
+    let mut cards = next_cards(&samples);
+    let h = next_head();
+    let layout = CleanLayout::Grid6Thumb;
+    for card in &mut cards {
+        card.icon = None;
+        card.world_icon = None;
+    }
+    let mut actual = new_frame();
+    clean::begin_grid(&mut Frame(&mut actual), layout, &h, &cards, 0, false);
+    let mut record = [0; ICON_SLOT_LEN];
+    let mut icon = [0; ICON_PIXELS];
+    let mut world = [0; ICON_PIXELS];
+    for (i, card) in cards.iter().take(6).enumerate() {
+        for (buf, color) in [(&mut icon, 0xf800), (&mut world, 0x07e0)] {
+            IconSlot::encode("sample", i as u32, &[color; ICON_PIXELS], &mut record);
+            let slot = IconSlot::decode(&record).unwrap();
+            assert!(slot.pixels_ok(&record[ICON_HEADER_LEN..], buf));
+        }
+        let mut tile = *card;
+        tile.icon = Some(IconRef { size: 40, px: &icon });
+        tile.world_icon = Some(IconRef { size: 40, px: &world });
+        clean::draw_grid6_cell(&mut Frame(&mut actual), i, &tile, true);
+    }
+    let mut expected = new_frame();
+    for c in &mut cards {
+        c.icon = Some(IconRef { size: 40, px: &icon });
+        c.world_icon = Some(IconRef { size: 40, px: &world });
+    }
+    clean::draw(&mut Frame(&mut expected), layout, &h, &cards, 0);
+    assert_eq!(actual, expected);
+    for i in 0..6 {
+        let start = (17 + 40 * (i / 3)) * WIDTH as usize + 134 * (i % 3);
+        assert_eq!(actual[start + 19 * WIDTH as usize + 17], 0xf800);
+        assert_ne!(actual[start + 2 * WIDTH as usize + 29] & 0x07e0, 0);
+    }
+}

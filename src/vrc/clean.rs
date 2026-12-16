@@ -189,31 +189,32 @@ fn ring(f: &mut Frame<'_>, cx: i32, cy: i32, r: i32, t: i32, c: u16) {
 }
 
 /// 最近オフラインになった人 (6 人まで): 白黒のアイコン、灰色の輪と名前、「オフライン」とその後の時間
-fn draw_offline(f: &mut Frame<'_>, offline: &[Card<'_>]) {
+fn grid_rules(f: &mut Frame<'_>) {
+    f.fill(133, HEAD_H + 4, 1, HEIGHT - HEAD_H - 8, RULE);
+    f.fill(267, HEAD_H + 4, 1, HEIGHT - HEAD_H - 8, RULE);
+    f.fill(4, HEAD_H + 40, WIDTH - 8, 1, RULE);
+}
+
+pub fn draw_offline_cell(f: &mut Frame<'_>, i: usize, c: &Card<'_>) {
     const CW: i32 = 133;
     const CH: i32 = 39;
     const D: i32 = 25;
-    f.fill(CW, HEAD_H + 4, 1, HEIGHT - HEAD_H - 8, RULE);
-    f.fill(CW * 2 + 1, HEAD_H + 4, 1, HEIGHT - HEAD_H - 8, RULE);
-    f.fill(4, HEAD_H + 1 + CH, WIDTH - 8, 1, RULE);
-    for (i, c) in offline.iter().take(GRID6_PER_PAGE).enumerate() {
-        let x = (i as i32 % 3) * (CW + 1);
-        let y = HEAD_H + 1 + (i as i32 / 3) * (CH + 1);
-        avatar(f, x + 5, y + 7, D, c, OFFLINE, 2, false);
-        // 右下の灰色の点 (VRChat の状態の点のように)
-        dot(f, x + 5 + D - 3, y + 7 + D - 3, 4, BG);
-        dot(f, x + 5 + D - 3, y + 7 + D - 3, 3, OFFLINE);
-        let tx = x + 5 + D + 4;
-        let right = x + CW - 4;
-        let mut nr = right;
-        if let Some(m) = c.since_min {
-            let t = since_short(m);
-            nr = small_right(f, &t, right, y + 6, DIMTEXT) - 4;
-        }
-        let n: String<64> = fit(c.name, nr - tx);
-        f.text(&n, tx, y + 3, nr, SUB);
-        f.text("オフライン", tx, y + 21, right, DIMTEXT);
+    let x = (i as i32 % 3) * (CW + 1);
+    let y = HEAD_H + 1 + (i as i32 / 3) * (CH + 1);
+    avatar(f, x + 5, y + 7, D, c, OFFLINE, 2, false);
+    // 右下の灰色の点 (VRChat の状態の点のように)
+    dot(f, x + 5 + D - 3, y + 7 + D - 3, 4, BG);
+    dot(f, x + 5 + D - 3, y + 7 + D - 3, 3, OFFLINE);
+    let tx = x + 5 + D + 4;
+    let right = x + CW - 4;
+    let mut nr = right;
+    if let Some(m) = c.since_min {
+        let t = since_short(m);
+        nr = small_right(f, &t, right, y + 6, DIMTEXT) - 4;
     }
+    let n: String<64> = fit(c.name, nr - tx);
+    f.text(&n, tx, y + 3, nr, SUB);
+    f.text("オフライン", tx, y + 21, right, DIMTEXT);
 }
 
 // ============================================================
@@ -287,45 +288,40 @@ fn small_right_shadow(f: &mut Frame<'_>, s: &str, right: i32, y: i32, c: u16) ->
     small_right(f, s, right, y, c)
 }
 
-fn draw_grid6(f: &mut Frame<'_>, cards: &[Card<'_>], page: usize, thumbs: bool) {
+pub fn draw_grid6_cell(f: &mut Frame<'_>, i: usize, c: &Card<'_>, thumbs: bool) {
     const CW: i32 = 133;
     const CH: i32 = 39;
     const D: i32 = 25;
-    f.fill(CW, HEAD_H + 4, 1, HEIGHT - HEAD_H - 8, RULE);
-    f.fill(CW * 2 + 1, HEAD_H + 4, 1, HEIGHT - HEAD_H - 8, RULE);
-    f.fill(4, HEAD_H + 1 + CH, WIDTH - 8, 1, RULE);
-    for (i, c) in cards.iter().skip(page * GRID6_PER_PAGE).take(GRID6_PER_PAGE).enumerate() {
-        let x = (i as i32 % 3) * (CW + 1);
-        let y = HEAD_H + 1 + (i as i32 / 3) * (CH + 1);
-        let pictured = thumbs && c.world_icon.is_some();
-        if let (true, Some(icon)) = (thumbs, c.world_icon.as_ref()) {
-            thumb_backdrop(f, x, y, CW, CH, icon, 13);
-        }
-        if c.with_me {
-            with_me_bar(f, x + 1, y + 4, CH - 8);
-        }
-        avatar(f, x + 5, y + 7, D, c, status_color(c.status), 2, !c.in_game);
-        let tx = x + 5 + D + 4;
-        let right = x + CW - 4;
-        let mut nr = right;
-        if let Some(m) = c.since_min {
-            let t = since_short(m);
-            nr = if pictured { small_right_shadow(f, &t, right, y + 6, SUB) } else { small_right(f, &t, right, y + 6, DIMTEXT) } - 4;
-        }
-        let mut wr = right;
-        if let Some(u) = c.users {
-            let t = users_num(u);
-            wr = if pictured { small_right_shadow(f, &t, right, y + 24, TEXT) } else { small_right(f, &t, right, y + 24, SUB) } - 4;
-        }
-        if pictured {
-            let n: String<64> = fit(c.name, nr - tx);
-            shadow_text(f, &n, tx, y + 3, nr, if c.fresh { NEW } else { TEXT });
-            let p: String<96> = fit(place_of(c), wr - tx);
-            shadow_text(f, &p, tx, y + 21, wr, if c.with_me { WITH_ME } else { TEXT });
-        } else {
-            name_text(f, c, tx, y + 3, nr);
-            world_text(f, c, tx, y + 21, wr);
-        }
+    let x = (i as i32 % 3) * (CW + 1);
+    let y = HEAD_H + 1 + (i as i32 / 3) * (CH + 1);
+    let pictured = thumbs && c.world_icon.is_some();
+    if let (true, Some(icon)) = (thumbs, c.world_icon.as_ref()) {
+        thumb_backdrop(f, x, y, CW, CH, icon, 13);
+    }
+    if c.with_me {
+        with_me_bar(f, x + 1, y + 4, CH - 8);
+    }
+    avatar(f, x + 5, y + 7, D, c, status_color(c.status), 2, !c.in_game);
+    let tx = x + 5 + D + 4;
+    let right = x + CW - 4;
+    let mut nr = right;
+    if let Some(m) = c.since_min {
+        let t = since_short(m);
+        nr = if pictured { small_right_shadow(f, &t, right, y + 6, SUB) } else { small_right(f, &t, right, y + 6, DIMTEXT) } - 4;
+    }
+    let mut wr = right;
+    if let Some(u) = c.users {
+        let t = users_num(u);
+        wr = if pictured { small_right_shadow(f, &t, right, y + 24, TEXT) } else { small_right(f, &t, right, y + 24, SUB) } - 4;
+    }
+    if pictured {
+        let n: String<64> = fit(c.name, nr - tx);
+        shadow_text(f, &n, tx, y + 3, nr, if c.fresh { NEW } else { TEXT });
+        let p: String<96> = fit(place_of(c), wr - tx);
+        shadow_text(f, &p, tx, y + 21, wr, if c.with_me { WITH_ME } else { TEXT });
+    } else {
+        name_text(f, c, tx, y + 3, nr);
+        world_text(f, c, tx, y + 21, wr);
     }
 }
 
@@ -347,22 +343,30 @@ pub fn draw(f: &mut Frame<'_>, layout: CleanLayout, h: &Head<'_>, cards: &[Card<
 /// 画面全体。オンラインのお気に入りが誰もいなければ、最近オフラインになった人 (`offline`、
 /// 新しい順、`since_min` はオフラインになってからの分) を VRChat のフレンド一覧のオフラインのように灰色で並べる
 pub fn draw_with_offline(f: &mut Frame<'_>, layout: CleanLayout, h: &Head<'_>, cards: &[Card<'_>], offline: &[Card<'_>], page: usize) {
+    let page = begin_grid(f, layout, h, cards, page, !offline.is_empty());
+    if cards.is_empty() {
+        for (i, c) in offline.iter().take(GRID6_PER_PAGE).enumerate() {
+            draw_offline_cell(f, i, c);
+        }
+    } else {
+        for (i, c) in cards.iter().skip(page * GRID6_PER_PAGE).take(GRID6_PER_PAGE).enumerate() {
+            draw_grid6_cell(f, i, c, matches!(layout, CleanLayout::Grid6Thumb));
+        }
+    }
+}
+
+/// Draw the shared header and rules before streaming individual tiles from SD.
+pub fn begin_grid(f: &mut Frame<'_>, layout: CleanLayout, h: &Head<'_>, cards: &[Card<'_>], page: usize, has_offline: bool) -> usize {
     f.clear(BG);
     let n = pages(layout, cards);
     let page = page % n;
     head(f, h, cards, page, n);
-    if cards.is_empty() {
-        if offline.is_empty() {
-            empty(f);
-        } else {
-            draw_offline(f, offline);
-        }
-        return;
+    if cards.is_empty() && !has_offline {
+        empty(f);
+    } else {
+        grid_rules(f);
     }
-    match layout {
-        CleanLayout::Grid6 => draw_grid6(f, cards, page, false),
-        CleanLayout::Grid6Thumb => draw_grid6(f, cards, page, true),
-    }
+    page
 }
 
 // ============================================================
@@ -374,6 +378,10 @@ pub const POPUP_MS: u32 = 6000;
 /// 降りてくるまで / 上へ戻るまで (ms)
 const POP_IN: u32 = 380;
 const POP_OUT: u32 = 300;
+
+pub fn popup_stationary(ms: u32) -> bool {
+    (POP_IN..=POPUP_MS - POP_OUT).contains(&ms)
+}
 
 /// 札の大きさと置き場所 (止まったとき)。角の丸みは `PR`
 const PW: i32 = 372;
