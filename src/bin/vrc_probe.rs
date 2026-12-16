@@ -160,7 +160,8 @@ async fn call<F: FnMut(&Event<'_>)>(
         ("Cookie", cookie.unwrap_or("")),
     ];
     let headers = if cookie.is_some() { &all_headers[..] } else { &all_headers[..3] };
-    let mut client = net.client(tls_rx, tls_tx);
+    let tls = reqwless::client::TlsConfig::new(RoscRng.next_u64(), tls_rx, tls_tx, pico2w_300yen_lcd::vrc::tls_verify());
+    let mut client = reqwless::client::HttpClient::new_with_tls(&net.tcp, &net.dns, tls);
     let mut scanner = Scanner::new();
     defmt::info!("{} {}", defmt::Debug2Format(&method), url.as_str());
 

@@ -100,6 +100,13 @@ pub fn draw_message(f: &mut Frame<'_>, title: &str, lines: &[&str], title_color:
     }
 }
 
+/// Recompute the countdown from the shared deadline on every frame.
+pub fn draw_rate_limit(f: &mut Frame<'_>, secs: u32) {
+    let mut line: String<64> = String::new();
+    let _ = write!(line, "あと {}:{:02} で再開します", secs / 60, secs % 60);
+    draw_message(f, "VRChat の通信制限 (429)", &[&line, "そのままお待ちください"], YELLOW);
+}
+
 /// QR を左端 `x0` に、上下中央に描く。戻り値は QR の幅 (px)。作れなければ 0
 pub fn draw_qr(f: &mut Frame<'_>, text: &str, x0: i32) -> i32 {
     const MAX_VERSION: Version = Version::new(8);

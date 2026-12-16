@@ -88,12 +88,17 @@ impl DeviceCode {
             && self.url_complete.starts_with("https://vrchat.com/")
     }
 
-    /// 問い合わせ間隔 (秒)。0 や異常値は 5 秒、上限 60 秒
+    /// サーバー指定の最短間隔。未指定は 5 秒。
     pub fn poll_secs(&self) -> u32 {
         match self.interval {
             0 => 5,
-            n => n.min(60),
+            n => n,
         }
+    }
+
+    /// QR を表示してよい残り秒数。429 待機中も有効期限を優先する。
+    pub fn remaining_secs(&self, elapsed: u32) -> u32 {
+        self.lifetime_secs().saturating_sub(elapsed)
     }
 
     /// 有効期限 (秒)。0 は仕様の例の 300 秒
@@ -103,6 +108,38 @@ impl DeviceCode {
             n => n.min(3600),
         }
     }
+}
+
+/// Only emit known category names, never the response itself.
+pub fn limit_kind(body: &[u8]) -> &'static str {
+    let contains = |needle: &[u8]| body.windows(needle.len()).any(|v| v.eq_ignore_ascii_case(needle));
+    if contains(b"slow_down") {
+        "slow_down"
+    } else if contains(b"cloudflare") || contains(b"<html") {
+        "html-or-cloudflare"
+    } else if contains(b"rate limit") || contains(b"too many requests") {
+        "rate-limit"
+    } else {
+        "unknown"
+    }
+}
+
+/// A renewed code belongs to the same login attempt. Keep the reduced rate.
+/// Never shorten a larger server-provided minimum.
+pub fn next_poll_secs(previous: u32, minimum: u32) -> u32 {
+    previous.saturating_mul(2).clamp(10, 60).max(minimum)
+}
+
+/// Leave five seconds for the final HTTP round trip. If even the minimum
+/// interval will miss this window, stop offering the code.
+pub fn poll_delay(interval: u32, minimum: u32, remaining: u32) -> Option<u32> {
+    let available = remaining.saturating_sub(5);
+    (available >= minimum).then_some(interval.max(minimum).min(available))
+}
+
+/// Do not offer a QR code if approval cannot be checked before it expires.
+pub fn qr_usable(remaining: u32, blocked: u32) -> bool {
+    remaining > blocked
 }
 
 /// `POST /auth/device/status` の本文 `{"deviceCode":"…"}`。コードに変な文字があれば None

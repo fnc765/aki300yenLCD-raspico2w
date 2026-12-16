@@ -5,6 +5,9 @@ version = "0.6.4"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+vrc-trust = { path = "vrc-trust" }
+embedded-tls = { version = "0.18", default-features = false, features = ["rsa"] }
+rand_chacha_03 = { package="rand_chacha", version="0.3", default-features=false }
 # Embassy core
 embassy-executor = { version = "0.9", features = ["arch-cortex-m", "executor-thread", "defmt"] }
 # imagedef-none: IMAGE_DEF は embassy ではなく本クレートの image_def モジュールで定義する
@@ -91,6 +94,8 @@ skip-buy = []
 # S12 以降の基板 (KiCad の S12〜S18): SD の DAT0 (MISO) が GP0 → GP19、LCD は RGB565 (B0 / R0 を
 # 配線しない) で GP7 はボタン。LCD の PIO は GP7 と GP19 を受け取らない。いまは vrc_probe だけが対応。
 board-s12 = []
+# Optional TX on GP0 instead of I2C0, in addition to USB CDC.
+vrc-uart = ["board-s12"]
 
 [profile.dev]
 debug = 2
@@ -178,3 +183,6 @@ path = "src/bin/ota_selftest_min.rs"
 [[bin]]
 name = "ticker"
 path = "src/bin/ticker.rs"
+
+[patch.crates-io]
+embedded-tls = { path = "vendor/embedded-tls" }

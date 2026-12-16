@@ -50,7 +50,38 @@ use pico2w_300yen_lcd::lcd::display::{Display, DisplayPins, FrameIrqHandler};
 use pico2w_300yen_lcd::noinline::noinline;
 use pico2w_300yen_lcd::ota::slot::OtaFlash;
 use pico2w_300yen_lcd::sdcard::init_sd;
-use pico2w_300yen_lcd::usb_reset::build_usb_device;
+use pico2w_300yen_lcd::usb_reset::{PROGRESS, LogClass, build_logged_usb_device};
+
+static LOGGER: embassy_usb_logger::UsbLogger<1024, embassy_usb_logger::DummyHandler> = embassy_usb_logger::UsbLogger::new();
+#[cfg(feature = "vrc-uart")]
+static UART: embassy_sync::blocking_mutex::ThreadModeMutex<RefCell<Option<embassy_rp::uart::UartTx<'static, embassy_rp::uart::Blocking>>>> =
+    embassy_sync::blocking_mutex::ThreadModeMutex::new(RefCell::new(None));
+
+// Only explicitly selected events. Never forward URLs, response bodies, cookies or third-party logs.
+#[inline(never)]
+fn telemetry(args: core::fmt::Arguments<'_>) {
+    use log::Log;
+    let mut line = String::<144>::new();
+    let _ = write!(line, "[{}s] {}", Instant::now().as_secs(), args);
+    LOGGER.log(&log::Record::builder().args(format_args!("{}", line)).build());
+    #[cfg(feature = "vrc-uart")]
+    if let Some(tx) = UART.borrow().borrow_mut().as_mut() {
+        let _ = tx.blocking_write(line.as_bytes());
+        let _ = tx.blocking_write(b"\r\n");
+    }
+}
+
+macro_rules! trace {
+    ($($args:tt)*) => { telemetry(format_args!($($args)*)) };
+}
+#[path = "vrc_friends/renew.rs"]
+mod renew;
+static REQUESTS: AtomicU32 = AtomicU32::new(0);
+
+
+fn progress(stage: u8, detail: u16) {
+    PROGRESS.store(u32::from(stage) | (u32::from(detail) << 8), Ordering::Relaxed);
+}
 use pico2w_300yen_lcd::vrc::api::{
     self, DeviceCode, DeviceStatus, ErrorReader, Favorites, FavoritesReader, FriendsReader, InstanceReader, Location,
     MyLocationReader, ONLINE_MAX, OnlineFriend, StatusReader, TopString, UserId, WorldId, WorldName,
@@ -159,8 +190,9 @@ fn panic_file(trace: &Trace) -> Option<&'static str> {
 }
 
 #[embassy_executor::task]
-async fn usb_task(mut device: UsbDevice<'static, UsbDriver<'static, USB>>) -> ! {
-    device.run().await
+async fn usb_task(mut device: UsbDevice<'static, UsbDriver<'static, USB>>, class: LogClass) -> ! {
+    embassy_futures::join::join(device.run(), LOGGER.create_future_from_class(class)).await;
+    core::future::pending().await
 }
 
 // ============================================================
@@ -208,7 +240,7 @@ const REDRAW_EVERY: Duration = Duration::from_secs(30);
 /// 画面の形 (3×2、背景にワールドの絵)
 const LAYOUT: CleanLayout = CleanLayout::Grid6Thumb;
 
-const HEAP_SIZE: usize = 16 * 1024;
+const HEAP_SIZE: usize = 8 * 1024;
 static mut HEAP_MEM: [MaybeUninit<u8>; HEAP_SIZE] = [MaybeUninit::uninit(); HEAP_SIZE];
 
 // ============================================================
@@ -248,6 +280,7 @@ impl embedded_nal_async::Dns for Dns4<'_> {
 }
 
 struct Net<'a> {
+    pins: Option<vrc_trust::Cache>,
     tcp: Tcp<'a>,
     dns: Dns4<'a>,
 }
@@ -256,11 +289,15 @@ impl<'a> Net<'a> {
     fn new(stack: Stack<'a>, state: &'a TcpState) -> Self {
         let mut tcp: Tcp<'a> = TcpClient::new(stack, state);
         tcp.set_timeout(Some(SOCKET_TIMEOUT));
-        Self { tcp, dns: Dns4(DnsSocket::new(stack)) }
+        Self { pins: None, tcp, dns: Dns4(DnsSocket::new(stack)) }
     }
 
-    fn client<'c>(&'c self, rx: &'c mut [u8], tx: &'c mut [u8]) -> HttpClient<'c, Tcp<'a>, Dns4<'a>> {
-        let tls = TlsConfig::new(RoscRng.next_u64(), rx, tx, TlsVerify::None);
+    fn verify(&self, index: usize) -> TlsVerify<'_> {
+        TlsVerify::Certificate { ca: &self.pins.as_ref().unwrap().0[index].key, cert: None, key: None }
+    }
+
+    fn client<'c>(&'c self, rx: &'c mut [u8], tx: &'c mut [u8], verify: TlsVerify<'c>) -> HttpClient<'c, Tcp<'a>, Dns4<'a>> {
+        let tls = TlsConfig::new(RoscRng.next_u64(), rx, tx, verify);
         HttpClient::new_with_tls(&self.tcp, &self.dns, tls)
     }
 }
@@ -562,6 +599,15 @@ impl CallError {
     }
 }
 
+fn pinned_error(error: reqwless::Error) -> CallError {
+    use embedded_tls::TlsError;
+    if matches!(error, reqwless::Error::Tls(TlsError::InvalidSignature | TlsError::InvalidSignatureScheme | TlsError::InvalidCertificate)) {
+        trace!("TLS key mismatch, restarting for CA validation");
+        renew::reboot(true);
+    }
+    map_error(error)
+}
+
 fn map_error(error: reqwless::Error) -> CallError {
     defmt::warn!("http error: {:?}", defmt::Debug2Format(&error));
     match error {
@@ -599,8 +645,30 @@ async fn call(
         ("Cookie", cookie_value.as_str()),
     ];
     let headers = if cookie.is_some() { &all_headers[..] } else { &all_headers[..3] };
-    let mut client = net.client(tls_rx, tls_tx);
-    defmt::info!("{} {}", defmt::Debug2Format(&method), url.as_str().get(..url.len().min(96)).unwrap_or(""));
+    // Only anonymous image requests can leave the pinned API endpoint.
+    let pinned = url.starts_with("https://api.vrchat.cloud/");
+    let on_connect = |e| if pinned { pinned_error(e) } else { map_error(e) };
+    let verify = if pinned {
+        net.verify(0)
+    } else if cookie.is_none() && body.is_none() && url.starts_with("https://") {
+        TlsVerify::None
+    } else {
+        return Err(CallError::Tls);
+    };
+    let mut client = net.client(tls_rx, tls_tx, verify);
+    let id = REQUESTS.fetch_add(1, Ordering::Relaxed) + 1;
+    let endpoint = match url.strip_prefix(api::BASE) {
+        Some("/auth/device/code") => "device/code",
+        Some("/auth/device/status") => "device/status",
+        Some("/auth/user") => "auth/user",
+        Some("/auth") => "auth",
+        Some("/logout") => "logout",
+        Some(p) if p.starts_with("/favorites?") => "favorites",
+        Some(p) if p.starts_with("/auth/user/friends?") => "friends",
+        Some(p) if p.starts_with("/worlds/") => "world",
+        _ => "image",
+    };
+    trace!("#{} start {}", id, endpoint);
 
     macro_rules! read_response {
         ($response:expr) => {{
@@ -610,12 +678,19 @@ async fn call(
             let mut retry_after = 0u32;
             for (name, value) in response.headers() {
                 let Ok(text) = core::str::from_utf8(value) else { continue };
+                // Numeric rate-limit hints only. Do not dump arbitrary response headers.
+                if ["x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset",
+                    "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset"].iter().any(|h| name.eq_ignore_ascii_case(h))
+                    && let Ok(n) = text.trim().parse::<u64>()
+                {
+                    trace!("#{} {}={}", id, name, n);
+                }
                 if name.eq_ignore_ascii_case("date") {
                     if let Some(unix) = api::http_date_unix(text) {
                         set_clock(unix);
                     }
                 } else if name.eq_ignore_ascii_case("retry-after") {
-                    retry_after = text.trim().parse::<u32>().unwrap_or(0).min(3600);
+                    retry_after = text.trim().parse::<u32>().unwrap_or(0);
                 } else if name.eq_ignore_ascii_case("set-cookie")
                     && let Some(token) = api::auth_cookie(text)
                 {
@@ -628,6 +703,17 @@ async fn call(
                     let _ = location.push_str(text);
                 }
             }
+            trace!("#{} HTTP {} retry_after={}s", id, status, retry_after);
+            // A truncated body must not cancel the server's rate limit.
+            if status == 429 {
+                on_rate_limited(retry_after);
+                // Classify only. The response can contain sensitive server-provided text.
+                let mut reader = response.body().reader();
+                if let Ok(n) = reader.read(chunk).await {
+                    trace!("#{} 429 response={}", id, api::limit_kind(&chunk[..n]));
+                }
+                return Ok(Reply { status, auth: None });
+            }
             let mut reader = response.body().reader();
             loop {
                 let n = reader.read(chunk).await.map_err(map_error)?;
@@ -637,9 +723,7 @@ async fn call(
                 on_body(&chunk[..n]);
             }
             defmt::info!("HTTP {}", status);
-            if status == 429 {
-                on_rate_limited(retry_after);
-            } else {
+            if status == 200 && blocked_secs() == 0 {
                 on_not_rate_limited();
             }
             Ok(Reply { status, auth })
@@ -648,17 +732,19 @@ async fn call(
 
     match body {
         None => {
-            let mut handle = client.request(method, url.as_str()).await.map_err(map_error)?.headers(headers);
+            let mut handle = client.request(method, url.as_str()).await.map_err(on_connect)?.headers(headers);
+            trace!("#{} send {}", id, endpoint);
             read_response!(handle.send(http_rx).await.map_err(map_error)?)
         }
         Some(body) => {
             let mut handle = client
                 .request(method, url.as_str())
                 .await
-                .map_err(map_error)?
+                .map_err(on_connect)?
                 .headers(headers)
                 .content_type(ContentType::ApplicationJson)
                 .body(body);
+            trace!("#{} send {}", id, endpoint);
             read_response!(handle.send(http_rx).await.map_err(map_error)?)
         }
     }
@@ -749,9 +835,9 @@ fn on_rate_limited(retry_after: u32) {
     let streak = RATE_LIMIT_STREAK.fetch_add(1, Ordering::Relaxed).min(4);
     let backoff = (60u64 << streak).min(15 * 60);
     let secs = u64::from(retry_after).max(backoff);
-    let until = (Instant::now().as_secs() + secs + 1) as u32;
+    let until = (Instant::now().as_secs() + secs + 1).min(u32::MAX.into()) as u32;
     BLOCKED_UNTIL_S.fetch_max(until, Ordering::Relaxed);
-    defmt::warn!("HTTP 429: pausing all requests for {} s", secs);
+    trace!("429 backoff={}s remaining={}s", backoff, blocked_secs());
 }
 
 fn on_not_rate_limited() {
@@ -770,6 +856,9 @@ async fn pace(last: &mut Instant) {
     let jitter = Duration::from_millis(u64::from(RoscRng.next_u32() % 1000));
     let blocked = Instant::from_secs(u64::from(BLOCKED_UNTIL_S.load(Ordering::Relaxed)));
     Timer::at((*last + CALL_GAP + jitter).max(blocked)).await;
+    while blocked_secs() > 0 {
+        Timer::after_secs(blocked_secs().into()).await;
+    }
 }
 
 /// 429 で止めている間、画面に残り時間を出して待つ (QR ログインの前など、画面を持っているところで使う)
@@ -779,14 +868,11 @@ async fn wait_unblocked(display: &mut Display) {
         if secs == 0 {
             return;
         }
-        let mut line: String<64> = String::new();
-        let _ = write!(line, "あと {}:{:02} 待ってから続けるね", secs / 60, secs % 60);
-        draw_message(
-            &mut frame(display),
-            "VRChat から「要求が多すぎる」(429)",
-            &[&line, "すぐやり直すと制限が解けないので待つよ"],
-            YELLOW,
-        );
+        progress(3, secs.min(65535) as u16);
+        if secs % 60 == 0 {
+            trace!("cooldown remaining={}s", secs);
+        }
+        pico2w_300yen_lcd::vrc::screen::draw_rate_limit(&mut frame(display), secs);
         display.present().await;
         Timer::after_secs(1).await;
     }
@@ -827,6 +913,7 @@ async fn call_api_inner(
     let result = with_timeout(CALL_TIMEOUT, noinline(call(net, bufs, method, body, cookie, |chunk| scanner.feed(chunk, |e| on(&e)))))
         .await
         .unwrap_or(Err(CallError::Timeout));
+    if let Err(e) = &result { trace!("API failed {:?}", e); }
     scanner.finish(|e| on(&e));
     *last = Instant::now();
     result
@@ -841,6 +928,7 @@ async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     // 前回の異常終了の記録を読んでから、この起動の記録を始める。スタックを越えたら HardFault にする
     let crash = boot_trace::read().as_ref().and_then(last_crash);
+    let force = renew::requested();
     boot_trace::arm();
     supervisor::set_stack_limit();
     // Safety: HEAP_MEM は他から参照されない。init は 1 回だけ。
@@ -851,7 +939,7 @@ async fn main(spawner: Spawner) {
     #[cfg(feature = "board-s12")]
     let sd_miso = p.PIN_19;
     let credentials = match init_sd(sd_miso, p.PIN_26, p.PIN_27, p.PIN_28) {
-        Ok(volume_mgr) => read_credentials(&volume_mgr),
+        Ok(volume_mgr) => read_credentials(&volume_mgr).map(|c| (c, volume_mgr)),
         Err(message) => Err(message),
     };
 
@@ -912,8 +1000,19 @@ async fn main(spawner: Spawner) {
     #[cfg(feature = "board-s12")]
     let mut button = embassy_rp::gpio::Input::new(p.PIN_7, embassy_rp::gpio::Pull::Up);
 
-    let usb = build_usb_device(UsbDriver::new(p.USB, Irqs), "VRChat friends");
-    spawner.spawn(usb_task(usb)).unwrap();
+    #[cfg(feature = "vrc-uart")]
+    {
+        let mut config = embassy_rp::uart::Config::default();
+        config.baudrate = 115200;
+        let tx = embassy_rp::uart::UartTx::new_blocking(p.UART0, p.PIN_0, config);
+        UART.lock(|uart| uart.replace(Some(tx)));
+    }
+    let (usb, class) = build_logged_usb_device(UsbDriver::new(p.USB, Irqs), "VRChat friends");
+    spawner.spawn(usb_task(usb, class)).unwrap();
+    trace!("boot vrc_friends {} crash={}", env!("CARGO_PKG_VERSION"), crash.is_some());
+    if let Some(reason) = &crash {
+        trace!("previous fault {}", reason.as_str());
+    }
 
     let mut flash: OtaFlash = Flash::new_blocking(p.FLASH);
     let area = DataArea::find();
@@ -925,7 +1024,8 @@ async fn main(spawner: Spawner) {
         defmt::warn!("no data partition: login and icons are not kept");
     }
 
-    let creds = match credentials {
+    progress(1, 0);
+    let (creds, sd) = match credentials {
         Ok(c) => c,
         Err(message) => {
             draw_message(&mut frame(&mut display), "Wi-Fi の設定が読めない", &[message, "SD に WIFI.TXT (1 行目 SSID、2 行目パスワード)"], RED);
@@ -967,12 +1067,13 @@ async fn main(spawner: Spawner) {
     let png = PNG.init_with(PngIcon::new);
     let shared = SHARED.init(RefCell::new(Shared::new()));
     let tcp_state = TCP_STATE.init(TcpState::new());
-    let net = Net::new(stack, tcp_state);
+    let mut net = Net::new(stack, tcp_state);
     let mut last = Instant::now() - CALL_GAP;
     // RAM の中だけのログイン (data 区画が無いとき)
     let mut ram_token: Option<TokenRecord> = None;
 
     loop {
+        progress(2, 0);
         // --- Wi-Fi (つながるまで、間隔を倍々に延ばして再試行) ---
         if !stack.is_config_up() {
             let mut retry = Duration::from_secs(5);
@@ -981,10 +1082,18 @@ async fn main(spawner: Spawner) {
                 let _ = write!(line, "{} に接続中…", ascii_label::<32>(creds.ssid.as_bytes()));
                 draw_message(&mut frame(&mut display), TITLE, &[&line], CYAN);
                 display.present().await;
-                if control.join(creds.ssid.as_str(), creds.join_options()).await.is_ok()
-                    && with_timeout(DHCP_TIMEOUT, stack.wait_config_up()).await.is_ok()
-                {
-                    break;
+                match control.join(creds.ssid.as_str(), creds.join_options()).await {
+                    Ok(()) => {
+                        if with_timeout(DHCP_TIMEOUT, wifi::wait_ipv4(stack)).await.is_ok() {
+                            break;
+                        }
+                        // Same recovery as ticker: release the association before another join.
+                        trace!("DHCP timeout, leaving AP");
+                        if with_timeout(Duration::from_secs(2), control.leave()).await.is_err() {
+                            trace!("wifi leave timed out");
+                        }
+                    }
+                    Err(e) => trace!("wifi join failed status={}", e.status),
                 }
                 draw_message(&mut frame(&mut display), "Wi-Fi につながらない", &["しばらくしてやり直すね"], RED);
                 display.present().await;
@@ -993,11 +1102,32 @@ async fn main(spawner: Spawner) {
             }
         }
 
+        if net.pins.is_none() {
+            draw_message(&mut frame(&mut display), TITLE, &["TLS certificate check"], CYAN);
+            display.present().await;
+            let buf = (&mut wsb.tls_rx[..vrc_trust::LEN]).try_into().unwrap();
+            match noinline(renew::prepare(stack, &net, rest, &sd, buf, force, &mut display)).await {
+                Ok((cache, deadline)) => {
+                    net.pins = Some(cache);
+                    spawner.spawn(renew::expiry(deadline)).unwrap();
+                }
+                Err(e) => {
+                    trace!("certificate check failed: {}", e);
+                    draw_message(&mut frame(&mut display), TITLE, &["TLS check failed", e, "Retry in 60s"], RED);
+                    display.present().await;
+                    Timer::after_secs(60).await;
+                    continue;
+                }
+            }
+        }
+        progress(3, 0);
         // --- ログイン (保存したもの、無ければ QR) ---
+        trace!("wifi ready");
         let saved = match &area {
             Some(a) => flash_store::load_token(a),
             None => ram_token.clone(),
         };
+        trace!("saved login={}", saved.is_some());
         let record = match saved {
             Some(r) => r,
             None => match noinline(qr_login(&mut display, &net, rest, &mut last)).await {
@@ -1005,6 +1135,7 @@ async fn main(spawner: Spawner) {
                     match &area {
                         Some(a) => {
                             if let Err(e) = flash_store::save_token(&mut flash, a, &r) {
+                                trace!("login save failed");
                                 defmt::warn!("save token: {}", e);
                             }
                         }
@@ -1028,6 +1159,7 @@ async fn main(spawner: Spawner) {
         draw_message(&mut frame(&mut display), TITLE, &["ログインを確かめてる…"], CYAN);
         display.present().await;
         let mut me = TopString::<64>::new("displayName");
+        progress(5, 0);
         let mut my_location = MyLocationReader::default();
         let mut last_login = TopString::<32>::new("last_login");
         let reply = call_api(&mut last, &net, rest, Method::GET, "/auth/user", None, Some(&cookie), |e| {
@@ -1038,6 +1170,7 @@ async fn main(spawner: Spawner) {
         .await;
         match reply {
             Ok(Reply { status: 200, .. }) => {}
+            Ok(Reply { status: 429, .. }) => continue,
             Ok(Reply { status: 401, .. }) => {
                 defmt::info!("saved login is no longer valid");
                 forget(&mut flash, &area, &mut ram_token);
@@ -1061,6 +1194,7 @@ async fn main(spawner: Spawner) {
         }
         let me_name: api::Name = me.value.unwrap_or_else(|| record.name.clone());
         let mut pipe = TopString::<128>::new("token");
+        progress(6, 0);
         let pipe_token = match call_api(&mut last, &net, rest, Method::GET, "/auth", None, Some(&cookie), |e| pipe.on_event(e)).await {
             Ok(Reply { status: 200, .. }) => pipe.value.unwrap_or_else(|| record.token.clone().as_str().try_into().unwrap_or_default()),
             _ => record.token.as_str().try_into().unwrap_or_default(),
@@ -1163,6 +1297,7 @@ fn forget(flash: &mut OtaFlash, area: &Option<DataArea>, ram: &mut Option<TokenR
 }
 
 async fn show_error(display: &mut Display, message: &str) {
+    progress(9, if message.contains("TLS") { 1 } else if message.contains("DNS") { 2 } else { 3 });
     draw_message(&mut frame(display), "うまくいかなかった", &[message, "1 分後にやり直すね"], RED);
     display.present().await;
     Timer::after_secs(60).await;
@@ -1178,7 +1313,12 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
         let _ = write!(s, "{}: {}", prefix, detail);
         s
     }
+    let mut interval = 10;
+    let mut attempts = 0u32;
     loop {
+        draw_message(&mut frame(display), TITLE, &["QR コードを取得中…"], CYAN);
+        display.present().await;
+        progress(3, blocked_secs() as u16);
         wait_unblocked(display).await;
         let mut code = DeviceCode::default();
         let mut err = ErrorReader::default();
@@ -1188,6 +1328,9 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
         })
         .await
         .map_err(|e| fail("コード発行", e.label()))?;
+        if reply.status == 429 {
+            continue;
+        }
         if reply.status != 200 || !code.is_valid() {
             let mut s = String::new();
             let _ = write!(s, "コード発行: HTTP {} {}", reply.status, err.message.as_str());
@@ -1196,45 +1339,67 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
         let Some(body) = api::status_body(&code.device_code) else {
             return Err(fail("コード発行", "変なコード"));
         };
+        trace!("QR issued ttl={}s interval={}s", code.lifetime_secs(), code.poll_secs());
         let started = Instant::now();
-        let lifetime = code.lifetime_secs();
-        let mut poll = code.poll_secs();
-        // 429 のときだけ足す待ち (次の応答が来たら 0 に戻す。slow_down で伸ばした間隔はそのまま)
-        let mut hold = 0u32;
+        let expires = started + Duration::from_secs(code.lifetime_secs().into());
+        let mut minimum = code.poll_secs();
+        interval = interval.max(minimum);
+        if api::poll_delay(interval, minimum, code.lifetime_secs()).is_none() {
+            return Err(fail("コード発行", "確認間隔が有効期限を超えてる"));
+        }
         let mut note: String<64> = String::new();
         let _ = note.push_str("承認を待ってる…");
         let set = |note: &mut String<64>, text: &str| {
             note.clear();
             let _ = note.push_str(text);
         };
-        loop {
-            let elapsed = started.elapsed().as_secs() as u32;
-            if elapsed >= lifetime {
-                break; // 期限切れ: 新しいコード
-            }
-            for _ in 0..poll + hold {
-                let elapsed = (started.elapsed().as_secs() as u32).min(lifetime);
-                draw_login(&mut frame(display), &code, lifetime - elapsed, &note);
+        'poll: loop {
+            let remaining = code.remaining_secs(started.elapsed().as_secs() as u32);
+            let Some(delay) = api::poll_delay(interval, minimum, remaining) else {
+                break;
+            };
+            let wake = Instant::now() + Duration::from_secs(delay.into());
+            trace!("next status in {}s", delay);
+            while Instant::now() < wake || blocked_secs() > 0 {
+                let remaining = code.remaining_secs(started.elapsed().as_secs() as u32);
+                let blocked = blocked_secs();
+                if !api::qr_usable(remaining.saturating_sub(5), blocked) {
+                    trace!("QR expired or blocked beyond lifetime, remaining={}s blocked={}s", remaining, blocked);
+                    break 'poll;
+                }
+                if blocked != 0 {
+                    note.clear();
+                    let _ = write!(note, "429 あと {}:{:02}", blocked / 60, blocked % 60);
+                }
+                progress(4, remaining as u16);
+                draw_login(&mut frame(display), &code, remaining.saturating_sub(5), &note);
                 display.present().await;
                 Timer::after_secs(1).await;
             }
             let mut status = StatusReader::default();
-            let reply = match call_api(last, net, bufs, Method::POST, "/auth/device/status", Some(body.as_bytes()), None, |e| status.on_event(e)).await {
-                Ok(r) => r,
-                Err(e) => {
+            if Instant::now() >= expires {
+                break;
+            }
+            if code.remaining_secs(started.elapsed().as_secs() as u32) <= 5 {
+                draw_message(&mut frame(display), TITLE, &["ログインを確かめてる…"], CYAN);
+                display.present().await;
+            }
+            attempts += 1;
+            trace!("status attempt={} age={}s", attempts, started.elapsed().as_secs());
+            interval = api::next_poll_secs(interval, minimum);
+            let request = call_api(last, net, bufs, Method::POST, "/auth/device/status", Some(body.as_bytes()), None, |e| status.on_event(e));
+            let reply = match embassy_time::with_deadline(expires, request).await {
+                Err(_) => break,
+                Ok(Ok(r)) => r,
+                Ok(Err(e)) => {
                     set(&mut note, e.label());
                     continue;
                 }
             };
             if reply.status == 429 {
-                // 要求が多すぎる: Retry-After があればそれだけ待つ (無ければ 30 秒から倍々、最大 5 分)
-                // 全部の要求を止めている (on_rate_limited)。その間も QR は出したまま、残り時間を出す
-                hold = blocked_secs();
-                note.clear();
-                let _ = write!(note, "VRChat の制限 (429) で {} 秒待つ", poll + hold);
                 continue;
             }
-            hold = 0;
+            trace!("device/status {:?}", status.status);
             match status.status {
                 DeviceStatus::Approved => {
                     let Some(token) = reply.auth else {
@@ -1248,9 +1413,10 @@ async fn qr_login(display: &mut Display, net: &Net<'_>, bufs: &mut RestBufs, las
                 }
                 DeviceStatus::Pending => set(&mut note, "承認を待ってる…"),
                 DeviceStatus::SlowDown => {
-                    poll = (poll + 5).min(60);
+                    minimum = minimum.saturating_add(5);
+                    interval = interval.max(minimum);
                     note.clear();
-                    let _ = write!(note, "間隔を{}秒にするね (slow_down)", poll);
+                    let _ = write!(note, "間隔を{}秒にするね (slow_down)", interval);
                 }
                 DeviceStatus::Expired => break,
                 DeviceStatus::Unknown => {
@@ -1284,9 +1450,8 @@ async fn pipeline_loop(net: &Net<'_>, wb: &mut WsBufs, token: &str, shared: &Ref
     loop {
         set_link(shared, if failures >= 3 { Link::Offline } else { Link::Syncing });
         // 429 で全体を止めている間はつなぎに行かない
-        let blocked = blocked_secs();
-        if blocked > 0 {
-            Timer::after_secs(u64::from(blocked)).await;
+        while blocked_secs() > 0 {
+            Timer::after_secs(u64::from(blocked_secs())).await;
         }
         match noinline(pipeline_session(net, wb, token, shared, &mut down_since)).await {
             Session::WasLive => {
@@ -1345,12 +1510,13 @@ async fn pipeline_session(
         return Session::Failed;
     }
 
-    let mut client = net.client(tls_rx, tls_tx);
+    trace!("pipeline connecting");
+    let mut client = net.client(tls_rx, tls_tx, net.verify(1));
     let connect = with_timeout(CALL_TIMEOUT, client.resource("https://pipeline.vrchat.cloud")).await;
     let mut resource = match connect {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
-            map_error(e);
+            pinned_error(e);
             return Session::Failed;
         }
         Err(_) => return Session::Failed,
@@ -1382,7 +1548,9 @@ async fn pipeline_session(
             Err(HandshakeError::Incomplete) => continue,
             Err(HandshakeError::Status(401 | 403)) => return Session::Unauthorized,
             Err(HandshakeError::Status(429)) => {
-                on_rate_limited(ws::retry_after(&head[..got]).unwrap_or(0));
+                let retry = ws::retry_after(&head[..got]).unwrap_or(0);
+                trace!("pipeline HTTP 429 retry_after={}s", retry);
+                on_rate_limited(retry);
                 return Session::Failed;
             }
             Err(e) => {
@@ -1391,7 +1559,7 @@ async fn pipeline_session(
             }
         }
     };
-    defmt::info!("pipeline connected");
+    trace!("pipeline HTTP 101 connected");
     decoder.reset();
     {
         let mut s = shared.borrow_mut();
@@ -1855,7 +2023,7 @@ async fn resync(net: &Net<'_>, bufs: &mut RestBufs, last: &mut Instant, cookie: 
     s.favorites = fresh;
     api::sort_online(&mut s.friends);
     s.loaded = true;
-    defmt::info!("resync: favorites {}, online {}", s.favorites.ids.len(), s.friends.len());
+    trace!("sync favorites={} online={}", s.favorites.ids.len(), s.friends.len());
     Ok(())
 }
 
@@ -1948,6 +2116,10 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
         } else {
             Timer::after_millis(200).await;
         }
+        if blocked_secs() > 0 && !shared.borrow().loaded {
+            wait_unblocked(display).await;
+            showing_loading = false;
+        }
         {
             let mut s = shared.borrow_mut();
             if !s.loaded {
@@ -2005,6 +2177,10 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
             }
         }
         display.present().await;
+        let s = shared.borrow();
+        if s.loaded && !s.syncing {
+            progress(if s.link == Link::Live { 8 } else { 7 }, s.friends.len() as u16);
+        }
     }
 }
 

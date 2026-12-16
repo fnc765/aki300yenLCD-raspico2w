@@ -14,6 +14,15 @@
 //! - `ws` / `pipeline`: WebSocket と、そこに届くフレンドのお知らせ
 //! - `png`: アイコンの PNG を少しずつ読んで縮める
 
+/// api / pipeline 共通の TLS 公開鍵。更新方法は docs/vrc-friends.md。
+pub fn tls_verify() -> reqwless::client::TlsVerify<'static> {
+    reqwless::client::TlsVerify::Certificate {
+        ca: include_bytes!("vrchat.p256"),
+        cert: None,
+        key: None,
+    }
+}
+
 pub mod api;
 pub mod clean;
 pub mod design;
