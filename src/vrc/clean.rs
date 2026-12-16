@@ -246,61 +246,30 @@ pub fn draw(f: &mut Frame<'_>, layout: CleanLayout, h: &Head<'_>, cards: &[Card<
 }
 
 // ============================================================
-// ログインの知らせ: 真ん中に大きな札が跳ねて出る
+// ログインの知らせ: スマホの通知のように、角の丸い札が上から降りてくる
 // ============================================================
-
-/// 正方形の絵の真ん中の帯を `w`×`h` に (線形補間で滑らかに) 引き伸ばして、暗くして敷く。
-/// 大きな札は 40 px の絵を 8 倍に伸ばすので、[`thumb_backdrop`] だとマス目が目立つ
-fn smooth_backdrop(f: &mut Frame<'_>, x: i32, y: i32, w: i32, h: i32, icon: &IconRef<'_>, alpha: u32) {
-    let size = i32::from(icon.size);
-    if size < 2 || icon.px.len() < (size * size) as usize {
-        f.fill(x, y, w, h, PANEL);
-        return;
-    }
-    // 元の絵の座標 (1/256 画素単位)。横は全部、縦は枠の縦横比に合わせて真ん中
-    let span_x = (size - 1) * 256;
-    let band = (span_x * h / w).min(span_x);
-    let top = (span_x - band) / 2;
-    let px = |sx: i32, sy: i32| icon.px[(sy * size + sx) as usize];
-    let ch = |c: u16| ((c >> 11) as i32, ((c >> 5) & 0x3f) as i32, (c & 0x1f) as i32);
-    for py in 0..h {
-        let fy = y + py;
-        if !(0..HEIGHT).contains(&fy) {
-            continue;
-        }
-        let v = top + py * band / (h - 1).max(1);
-        let (y0, wy) = (v >> 8, v & 0xff);
-        let y1 = (y0 + 1).min(size - 1);
-        for qx in 0..w {
-            let u = qx * span_x / (w - 1).max(1);
-            let (x0, wx) = (u >> 8, u & 0xff);
-            let x1 = (x0 + 1).min(size - 1);
-            let (a, b, c, d) = (ch(px(x0, y0)), ch(px(x1, y0)), ch(px(x0, y1)), ch(px(x1, y1)));
-            let mix = |a: i32, b: i32, c: i32, d: i32| {
-                let top = a * (256 - wx) + b * wx;
-                let bottom = c * (256 - wx) + d * wx;
-                (top * (256 - wy) + bottom * wy) >> 16
-            };
-            let col = ((mix(a.0, b.0, c.0, d.0) << 11) | (mix(a.1, b.1, c.1, d.1) << 5) | mix(a.2, b.2, c.2, d.2)) as u16;
-            f.put(x + qx, fy, blend(BG, col, alpha));
-        }
-    }
-}
 
 /// 札を出しておく時間 (ms)。この間、経過時間を変えながら [`draw_login_popup`] を描き続ける
 pub const POPUP_MS: u32 = 6000;
-/// 出てくるまで / 引っ込むまで (ms)
-const POP_IN: u32 = 360;
-const POP_OUT: u32 = 320;
-/// アイコンのまわりの波紋の間隔 (ms)
-const RIPPLE_EVERY: u32 = 1500;
-const RIPPLE_MS: u32 = 900;
+/// 降りてくるまで / 上へ戻るまで (ms)
+const POP_IN: u32 = 380;
+const POP_OUT: u32 = 300;
 
-const PW: i32 = 320;
-const PH: i32 = 74;
+/// 札の大きさと置き場所 (止まったとき)。角の丸みは `PR`
+const PW: i32 = 372;
+const PH: i32 = 70;
 const PX: i32 = (WIDTH - PW) / 2;
 const PY: i32 = (HEIGHT - PH) / 2;
-const PD: i32 = 58;
+const PR: i32 = 14;
+/// アイコンの直径
+const PD: i32 = 46;
+
+/// 札の地 (暗いガラスの色) と縁の明るい線
+const GLASS: u16 = rgb(12, 13, 20);
+const RIM: u16 = rgb(44, 48, 60);
+const SHADOW: u16 = rgb(0, 0, 0);
+/// 地に混ぜるワールドの絵の濃さ (0..=32)
+const PICTURE_ALPHA: u32 = 7;
 
 fn popup_words(kind: NoticeKind) -> (&'static str, u16) {
     match kind {
@@ -310,12 +279,10 @@ fn popup_words(kind: NoticeKind) -> (&'static str, u16) {
     }
 }
 
-/// 0..=1024 → 少し行き過ぎて戻る (easeOutBack)。1024 を超えることがある
-fn ease_out_back(t: i32) -> i32 {
-    let u = t.clamp(0, 1024) - 1024;
-    let u2 = u * u / 1024;
-    let u3 = u2 * u / 1024;
-    1024 + u3 * 2766 / 1024 + u2 * 1742 / 1024
+/// 0..=1024 → だんだん遅く (easeOutCubic)
+fn ease_out(t: i32) -> i32 {
+    let u = 1024 - t.clamp(0, 1024);
+    1024 - u * u / 1024 * u / 1024
 }
 
 /// 0..=1024 → だんだん速く (easeInQuad)
@@ -324,47 +291,101 @@ fn ease_in(t: i32) -> i32 {
     t * t / 1024
 }
 
-/// 枠線 (1 px) を `alpha` だけ重ねる
-fn outline(f: &mut Frame<'_>, x: i32, y: i32, w: i32, h: i32, c: u16, alpha: u32) {
-    let mut put = |px: i32, py: i32| {
-        if (0..WIDTH).contains(&px) && (0..HEIGHT).contains(&py) {
-            let i = (py * WIDTH + px) as usize;
-            f.0[i] = blend(f.0[i], c, alpha);
-        }
-    };
-    for px in x..x + w {
-        put(px, y);
-        put(px, y + h - 1);
+fn isqrt(n: u32) -> u32 {
+    if n < 2 {
+        return n;
     }
-    for py in y + 1..y + h - 1 {
-        put(x, py);
-        put(x + w - 1, py);
+    let mut x = n;
+    let mut y = x.div_ceil(2);
+    while y < x {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    x
+}
+
+/// 角の丸い四角 (左上 `(x, y)`、`w`×`h`、角の半径 `r`) の縁からの距離。1/16 px 単位で、内側が負
+fn rounded_distance(px: i32, py: i32, x: i32, y: i32, w: i32, h: i32, r: i32) -> i32 {
+    // 画素の中心を、四角の中心からの位置にする (1/16 px)
+    let cx = (px - x) * 16 + 8 - w * 8;
+    let cy = (py - y) * 16 + 8 - h * 8;
+    let qx = cx.abs() - (w * 8 - r * 16);
+    let qy = cy.abs() - (h * 8 - r * 16);
+    let (ox, oy) = (qx.max(0), qy.max(0));
+    let outside = if ox > 0 && oy > 0 { isqrt((ox * ox + oy * oy) as u32) as i32 } else { ox.max(oy) };
+    outside + qx.max(qy).min(0) - r * 16
+}
+
+/// 正方形の絵を `w`×`h` の枠に (横は全部、縦は真ん中を) 線形補間で引き伸ばしたときの、枠内 `(qx, qy)` の色。
+/// 40 px の絵を大きく伸ばしてもマス目が目立たない
+fn bilinear(icon: &IconRef<'_>, w: i32, h: i32, qx: i32, qy: i32) -> Option<u16> {
+    let size = i32::from(icon.size);
+    if size < 2 || icon.px.len() < (size * size) as usize {
+        return None;
+    }
+    // 元の絵の座標 (1/256 画素単位)
+    let span = (size - 1) * 256;
+    let band = (span * h / w).min(span);
+    let top = (span - band) / 2;
+    let u = qx.clamp(0, w - 1) * span / (w - 1).max(1);
+    let v = top + qy.clamp(0, h - 1) * band / (h - 1).max(1);
+    let (x0, wx) = (u >> 8, u & 0xff);
+    let (y0, wy) = (v >> 8, v & 0xff);
+    let (x1, y1) = ((x0 + 1).min(size - 1), (y0 + 1).min(size - 1));
+    let px = |sx: i32, sy: i32| icon.px[(sy * size + sx) as usize];
+    let ch = |c: u16| ((c >> 11) as i32, ((c >> 5) & 0x3f) as i32, (c & 0x1f) as i32);
+    let (a, b, c, d) = (ch(px(x0, y0)), ch(px(x1, y0)), ch(px(x0, y1)), ch(px(x1, y1)));
+    let mix = |a: i32, b: i32, c: i32, d: i32| {
+        let top = a * (256 - wx) + b * wx;
+        let bottom = c * (256 - wx) + d * wx;
+        (top * (256 - wy) + bottom * wy) >> 16
+    };
+    Some(((mix(a.0, b.0, c.0, d.0) << 11) | (mix(a.1, b.1, c.1, d.1) << 5) | mix(a.2, b.2, c.2, d.2)) as u16)
+}
+
+/// 札の下のやわらかい影 (少し下にずらして、外へ行くほど薄く)
+fn soft_shadow(f: &mut Frame<'_>, x: i32, y: i32) {
+    const SPREAD: i32 = 6;
+    const DROP: i32 = 3;
+    let (sy, sx) = (y + DROP, x);
+    for py in (sy - SPREAD).max(0)..(sy + PH + SPREAD).min(HEIGHT) {
+        for px in (sx - SPREAD).max(0)..(sx + PW + SPREAD).min(WIDTH) {
+            let d = rounded_distance(px, py, sx, sy, PW, PH, PR);
+            // 縁の内側 1 px から外へ SPREAD px で消える。濃さは最大 14/32
+            let a = (SPREAD * 16 - d.max(-16)) * 14 / (SPREAD * 16 + 16);
+            if a > 0 {
+                let i = (py * WIDTH + px) as usize;
+                f.0[i] = blend(f.0[i], SHADOW, a.min(14) as u32);
+            }
+        }
     }
 }
 
-/// 中心 (cx2/2, cy2/2)、半径 r の輪 (幅 2 px) を `alpha` だけ重ねる
-fn ring(f: &mut Frame<'_>, cx2: i32, cy2: i32, r: i32, c: u16, alpha: u32) {
-    let (cx, cy) = (cx2 / 2, cy2 / 2);
-    for py in cy - r - 2..=cy + r + 2 {
-        for px in cx - r - 2..=cx + r + 2 {
-            if !(0..WIDTH).contains(&px) || !(0..HEIGHT).contains(&py) {
+/// 札の地: 暗いガラスの色に、そのワールドの絵をうっすら混ぜる。角は丸く (縁はなめらかに)、縁は細く明るい
+fn glass_card(f: &mut Frame<'_>, x: i32, y: i32, picture: Option<&IconRef<'_>>) {
+    for py in y.max(0)..(y + PH).min(HEIGHT) {
+        for px in x.max(0)..(x + PW).min(WIDTH) {
+            let d = rounded_distance(px, py, x, y, PW, PH, PR);
+            // 縁の上は半透明にして角をなめらかにする (0..=32)
+            let cover = ((8 - d).clamp(0, 16) * 2) as u32;
+            if cover == 0 {
                 continue;
             }
-            let dx = 2 * px + 1 - cx2;
-            let dy = 2 * py + 1 - cy2;
-            let d2 = dx * dx + dy * dy;
-            let (lo, hi) = ((2 * r - 2) * (2 * r - 2), (2 * r + 2) * (2 * r + 2));
-            if d2 >= lo && d2 <= hi {
-                let i = (py * WIDTH + px) as usize;
-                f.0[i] = blend(f.0[i], c, alpha);
-            }
+            let tint = match picture.and_then(|icon| bilinear(icon, PW, PH, px - x, py - y)) {
+                Some(c) => blend(GLASS, c, PICTURE_ALPHA),
+                None => GLASS,
+            };
+            let i = (py * WIDTH + px) as usize;
+            // 内側 1.5 px ほどの細い縁
+            let c = if d > -24 { blend(tint, RIM, 12) } else { tint };
+            f.0[i] = blend(f.0[i], c, cover);
         }
     }
 }
 
 /// ログインの知らせ。下の画面を描いた後に重ねる。`ms` は出し始めてからの時間 (0..[`POPUP_MS`])。
-/// 下の画面を暗くし、その人の札が下から跳ねて真ん中に出る。光の帯が札をなで、アイコンから波紋が広がる。
-/// 最後は下へ引っ込む
+/// スマホの通知のように、角の丸い札が上から降りてきて止まり、最後は上へ戻る。
+/// 札の中は左にアイコン、右に名前 (大きく) と「いま」、その下に知らせと居場所
 pub fn draw_login_popup(f: &mut Frame<'_>, who: &Card<'_>, kind: NoticeKind, ms: u32) {
     if ms >= POPUP_MS {
         return;
@@ -373,87 +394,54 @@ pub fn draw_login_popup(f: &mut Frame<'_>, who: &Card<'_>, kind: NoticeKind, ms:
     let t_in = (ms * 1024 / POP_IN).min(1024) as i32;
     let t_out = if ms + POP_OUT > POPUP_MS { ((ms + POP_OUT - POPUP_MS) * 1024 / POP_OUT).min(1024) as i32 } else { 0 };
 
-    // 1) 下の画面を暗くする
+    // 1) 下の画面を少し暗くする
     let shown = t_in * (1024 - t_out) / 1024;
-    let dim = (20 * shown / 1024) as u32;
+    let dim = (12 * shown / 1024) as u32;
     if dim > 0 {
         for p in f.0.iter_mut() {
             *p = blend(*p, BG, dim);
         }
     }
 
-    // 2) 札の位置: 下から跳ねて上がり、最後は下へ落ちる
-    let travel = HEIGHT - PY + 4;
-    let y = PY + travel * (1024 - ease_out_back(t_in)) / 1024 + travel * ease_in(t_out) / 1024;
-
-    // 3) 出た直後に、札の外形が 2 回広がって消える
-    if t_out == 0 {
-        for start in [POP_IN - 60, POP_IN + 260] {
-            if (start..start + 700).contains(&ms) {
-                let t = ((ms - start) * 1024 / 700) as i32;
-                let grow = 2 + 12 * t / 1024;
-                let a = (22 * (1024 - t) / 1024) as u32;
-                outline(f, PX - grow, y - grow, PW + 2 * grow, PH + 2 * grow, accent, a);
-                outline(f, PX - grow - 1, y - grow - 1, PW + 2 * grow + 2, PH + 2 * grow + 2, accent, a / 2);
-            }
-        }
+    // 2) 札の位置: 画面の上の外から降りてきて、最後は上へ戻る
+    let travel = PY + PH + 10;
+    let y = PY - travel * (1024 - ease_out(t_in)) / 1024 - travel * ease_in(t_out) / 1024;
+    if y + PH + 9 <= 0 {
+        return;
     }
 
-    // 4) 札: 地はそのワールドの絵 (無ければ見出しの色)、縁は知らせの色
-    match who.world_icon.as_ref() {
-        Some(icon) => smooth_backdrop(f, PX, y, PW, PH, icon, 11),
-        None => f.fill(PX, y, PW, PH, PANEL),
-    }
-    f.fill(PX, y, PW, 2, accent);
-    f.fill(PX, y + PH - 2, PW, 2, accent);
-    f.fill(PX, y, 2, PH, accent);
-    f.fill(PX + PW - 2, y, 2, PH, accent);
+    // 3) 影と札
+    soft_shadow(f, PX, y);
+    glass_card(f, PX, y, who.world_icon.as_ref());
 
-    // 5) アイコンと、そこから広がる波紋 (出てから RIPPLE_EVERY ごと)
-    let ax = PX + 9;
+    // 4) アイコン (輪の色はいまの状態)
+    let ax = PX + 12;
     let ay = y + (PH - PD) / 2;
-    if ms >= POP_IN && t_out == 0 {
-        let phase = (ms - POP_IN) % RIPPLE_EVERY;
-        if phase < RIPPLE_MS {
-            let t = (phase * 1024 / RIPPLE_MS) as i32;
-            let r = PD / 2 + 2 + 10 * t / 1024;
-            let a = (26 * (1024 - t) / 1024) as u32;
-            ring(f, 2 * ax + PD, 2 * ay + PD, r, accent, a);
-        }
-    }
-    avatar(f, ax, ay, PD, who, status_color(who.status), 3, !who.in_game);
+    avatar(f, ax, ay, PD, who, status_color(who.status), 2, !who.in_game);
 
-    // 6) 文字: 知らせ、名前 (2 倍)、居場所と人数
-    let tx = ax + PD + 10;
-    let right = PX + PW - 8;
-    shadow_text(f, words, tx, y + 5, right, accent);
-    let n: String<64> = fit(who.name, (right - tx) / 2);
-    big_text(f, &n, tx + 1, y + 22, right + 1, BG);
-    big_text(f, &n, tx, y + 21, right, TEXT);
+    // 5) 1 行目: 名前 (2 倍) と、右に「いま」
+    let tx = ax + PD + 12;
+    let right = PX + PW - 14;
+    let now = "いま";
+    let nr = right - text_width(now) - 10;
+    f.text(now, right - text_width(now), y + 14, right + 1, DIMTEXT);
+    let n: String<64> = fit(who.name, (nr - tx) / 2);
+    big_text(f, &n, tx + 1, y + 10, nr + 1, BG);
+    big_text(f, &n, tx, y + 9, nr, TEXT);
+
+    // 6) 2 行目: 知らせ (その色)、居場所、右に人数
+    let by = y + PH - 26;
     let mut pr = right;
     if let Some(u) = who.users {
         let s = users_label(u);
         pr = right - text_width(&s);
-        shadow_text(f, &s, pr, y + PH - 19, right, SUB);
-        pr -= 8;
+        f.text(&s, pr, by, right + 1, SUB);
+        pr -= 10;
     }
-    let p: String<96> = fit(place_of(who), pr - tx);
-    shadow_text(f, &p, tx, y + PH - 19, pr, if who.with_me { WITH_ME } else { SUB });
-
-    // 7) 出た直後に光の帯が左から右へなでる
-    let sweep_start = POP_IN - 40;
-    if (sweep_start..sweep_start + 520).contains(&ms) {
-        let t = ((ms - sweep_start) * 1024 / 520) as i32;
-        let sx = PX - 40 + (PW + 80) * t / 1024;
-        let white = rgb(31, 63, 31);
-        for py in y.max(0)..(y + PH).min(HEIGHT) {
-            for px in PX..PX + PW {
-                let d = (px - sx + (py - y) / 2).abs();
-                if d < 12 {
-                    let i = (py * WIDTH + px) as usize;
-                    f.0[i] = blend(f.0[i], white, (12 - d) as u32);
-                }
-            }
-        }
+    let x = f.text(words, tx, by, pr, accent);
+    let place = place_of(who);
+    if x + 24 < pr && !place.is_empty() {
+        let p: String<96> = fit(place, pr - x - 10);
+        f.text(&p, x + 10, by, pr, if who.with_me { WITH_ME } else { SUB });
     }
 }
