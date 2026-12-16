@@ -14,7 +14,7 @@ use crate::vrc::design::{
     BG, Card, IconRef, blend, sample, DIMTEXT, LIVE, Link, PANEL, RULE, SUB, TEXT, WAIT, avatar, dot, fit, status_color, text_width,
 };
 use crate::vrc::layouts::{
-    Head, NEW, NoticeKind, WITH_ME, big_text, since_long, since_short, small_text, small_width, users_label,
+    Head, NEW, NoticeKind, WITH_ME, big_text, since_short, small_text, small_width, users_label,
 };
 use crate::vrc::screen::{Frame, HEIGHT, WIDTH, rgb};
 
@@ -53,50 +53,41 @@ fn with_me_bar(f: &mut Frame<'_>, x: i32, y: i32, h: i32) {
 }
 
 // ============================================================
-// 見出し: 左に自分の居場所、右にページとオンライン人数
+// 見出し: 左に時計と自分の居場所、右にゲームと Web の人数、ページ、接続の点
 // ============================================================
 
-fn head(f: &mut Frame<'_>, h: &Head<'_>, page: usize, pages: usize) {
+fn head(f: &mut Frame<'_>, h: &Head<'_>, cards: &[Card<'_>], page: usize, pages: usize) {
     f.fill(0, 0, WIDTH, HEAD_H, PANEL);
     f.fill(0, HEAD_H, WIDTH, 1, RULE);
 
-    // 右端: 接続の点とオンライン人数
+    // 右端: 接続の点、ゲームと Web の人数、ページ
     let link = match h.link {
         Link::Live => LIVE,
         Link::Syncing => WAIT,
         Link::Offline => status_color(crate::vrc::api::UserStatus::Busy),
     };
     dot(f, WIDTH - 7, 8, 3, link);
-    let mut s: String<24> = String::new();
-    let _ = write!(s, "オンライン {}", h.online);
-    let mut right = right_text(f, &s, WIDTH - 14, 1, SUB) - 10;
+    let in_game = cards.iter().filter(|c| c.in_game).count();
+    let mut s: String<32> = String::new();
+    let _ = write!(s, "Web {}", cards.len() - in_game);
+    let mut right = right_text(f, &s, WIDTH - 14, 1, SUB) - 8;
+    s.clear();
+    let _ = write!(s, "ゲーム {in_game}");
+    right = right_text(f, &s, right, 1, SUB) - 8;
     if pages > 1 {
         s.clear();
         let _ = write!(s, "{}/{}", page % pages + 1, pages);
-        right = right_text(f, &s, right, 1, DIMTEXT) - 10;
+        right = small_right(f, &s, right, 5, DIMTEXT) - 8;
     }
 
-    // 左: 自分の居場所
-    let me = &h.me;
-    if me.world.is_empty() {
-        f.text("ゲームの外", 4, 1, right, DIMTEXT);
-        return;
-    }
-    let mut tail: String<32> = String::new();
-    if let Some(u) = me.users {
-        let _ = tail.push_str(&users_label(u));
-    }
-    if let Some(m) = me.since_min {
-        if !tail.is_empty() {
-            let _ = tail.push_str("  ");
-        }
-        let _ = tail.push_str(&since_long(m));
-    }
-    with_me_bar(f, 0, 2, 12);
-    let name: String<96> = fit(me.world, right - 6 - text_width(&tail) - 10);
-    let x = f.text(&name, 6, 1, right, TEXT);
-    if !tail.is_empty() {
-        f.text(&tail, x + 10, 1, right, SUB);
+    // 左端: 時計と日付 (自分の居場所は出さない。VRChat 中はこの画面を見ないので)
+    if let Some(c) = h.clock {
+        s.clear();
+        let _ = write!(s, "{}:{:02}", c.hour, c.minute);
+        let x = f.text(&s, 4, 1, right, TEXT) + 8;
+        s.clear();
+        let _ = write!(s, "{}/{} {}", c.month, c.day, c.weekday_ja());
+        f.text(&s, x, 1, right, SUB);
     }
 }
 
@@ -234,7 +225,7 @@ pub fn draw(f: &mut Frame<'_>, layout: CleanLayout, h: &Head<'_>, cards: &[Card<
     f.clear(BG);
     let n = pages(layout, cards);
     let page = page % n;
-    head(f, h, page, n);
+    head(f, h, cards, page, n);
     if cards.is_empty() {
         empty(f);
         return;

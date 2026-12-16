@@ -497,7 +497,7 @@ fn design_previews() {
 // 次の画面の案 (`vrc::layouts`)。居場所・人数・時間・NEW は作り物
 // ------------------------------------------------------------
 
-use crate::vrc::layouts::{self, Head, Layout, MePlace, NoticeKind};
+use crate::vrc::layouts::{self, Clock, Head, Layout, MePlace, NoticeKind};
 
 struct Next {
     name: &'static str,
@@ -543,7 +543,7 @@ fn next_cards(s: &[(Next, Vec<u16>)]) -> Vec<Card<'_>> {
             instance: n.instance,
             users: n.users,
             since_min: n.since,
-            with_me: n.instance == 1,
+            with_me: false,
             fresh: n.fresh,
             world_icon: None,
         })
@@ -552,6 +552,7 @@ fn next_cards(s: &[(Next, Vec<u16>)]) -> Vec<Card<'_>> {
 
 fn next_head() -> Head<'static> {
     Head {
+        clock: Some(Clock { month: 12, day: 16, weekday: 3, hour: 16, minute: 15 }),
         online: 9,
         favorites: 18,
         link: Link::Live,
@@ -739,6 +740,24 @@ fn clean_previews() {
     let out = Head { online: 0, me: MePlace { world: "", users: None, since_min: None, instance: 0 }, ..next_head() };
     clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &out, &[], 0);
     save_ppm("clean_empty", &data);
+}
+
+#[test]
+fn http_date_becomes_jst_clock() {
+    use crate::vrc::api::http_date_unix;
+    let u = http_date_unix("Wed, 16 Dec 2026 07:15:18 GMT").unwrap();
+    assert_eq!(u, 1_797_405_318);
+    assert_eq!(Clock::from_unix_jst(u), Clock { month: 12, day: 16, weekday: 3, hour: 16, minute: 15 });
+    // 日本時間で日付と月と年をまたぐ
+    let u = http_date_unix("Thu, 31 Dec 2026 20:00:00 GMT").unwrap();
+    assert_eq!(Clock::from_unix_jst(u), Clock { month: 1, day: 1, weekday: 5, hour: 5, minute: 0 });
+    // うるう日
+    let u = http_date_unix("Tue, 29 Feb 2028 23:59:59 GMT").unwrap();
+    assert_eq!(Clock::from_unix_jst(u), Clock { month: 3, day: 1, weekday: 3, hour: 8, minute: 59 });
+    assert_eq!(Clock::from_unix_jst(0), Clock { month: 1, day: 1, weekday: 4, hour: 9, minute: 0 });
+    for bad in ["", "Wed, 16 Dec 2026", "Wed, 16 Foo 2026 07:15:18 GMT", "Wed, 16 Dec 2026 25:15:18 GMT", "Wed, 32 Dec 2026 07:15:18 GMT"] {
+        assert_eq!(http_date_unix(bad), None, "{bad}");
+    }
 }
 
 #[test]

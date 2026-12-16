@@ -398,6 +398,36 @@ impl Place {
     }
 }
 
+/// HTTP の `Date` (`Wed, 16 Dec 2026 07:15:18 GMT`) を UNIX 時刻 (UTC の秒) にする。画面の時計に使う
+pub fn http_date_unix(date: &str) -> Option<u64> {
+    let mut w = date.split_ascii_whitespace();
+    w.next()?; // 曜日
+    let day: i64 = w.next()?.parse().ok()?;
+    let mon = w.next()?;
+    let year: i64 = w.next()?.parse().ok()?;
+    let t = w.next()?;
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let month = MONTHS.iter().position(|m| *m == mon)? as i64 + 1;
+    let tb = t.as_bytes();
+    if tb.len() != 8 || tb[2] != b':' || tb[5] != b':' {
+        return None;
+    }
+    let num = |r: core::ops::Range<usize>| t.get(r).and_then(|s| s.parse::<i64>().ok());
+    let (h, m, s) = (num(0..2)?, num(3..5)?, num(6..8)?);
+    if !(1..=31).contains(&day) || !(1970..=9999).contains(&year) || h > 23 || m > 59 || s > 60 {
+        return None;
+    }
+    // 年月日から 1970-01-01 からの日数へ (Howard Hinnant の days_from_civil)
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86400 + h * 3600 + m * 60 + s.min(59)).ok()
+}
+
 /// `location` (`wrld_…:12345~hidden(usr_…)~region(jp)` / `private` / `offline` / `traveling`) を読む。
 /// (ゲームの中か, ワールド ID, 種類)。ワールド ID は分かるときだけ
 pub fn parse_location(location: &str) -> (bool, Option<&str>, Place) {

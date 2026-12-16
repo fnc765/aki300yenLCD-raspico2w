@@ -57,7 +57,7 @@ use pico2w_300yen_lcd::vrc::api::{
 };
 use pico2w_300yen_lcd::vrc::clean::{self, CleanLayout};
 use pico2w_300yen_lcd::vrc::design::{Card, IconRef, Link};
-use pico2w_300yen_lcd::vrc::layouts::{Head, MePlace, NoticeKind};
+use pico2w_300yen_lcd::vrc::layouts::{Clock, Head, MePlace, NoticeKind};
 use pico2w_300yen_lcd::vrc::flash_store::{self, DataArea, IconCache};
 use pico2w_300yen_lcd::vrc::json_scan::{Event, Scanner};
 use pico2w_300yen_lcd::vrc::pipeline::{self, EventKind, FriendEvent};
@@ -560,7 +560,11 @@ async fn call(
             let mut retry_after = 0u32;
             for (name, value) in response.headers() {
                 let Ok(text) = core::str::from_utf8(value) else { continue };
-                if name.eq_ignore_ascii_case("retry-after") {
+                if name.eq_ignore_ascii_case("date") {
+                    if let Some(unix) = api::http_date_unix(text) {
+                        set_clock(unix);
+                    }
+                } else if name.eq_ignore_ascii_case("retry-after") {
                     retry_after = text.trim().parse::<u32>().unwrap_or(0).min(3600);
                 } else if name.eq_ignore_ascii_case("set-cookie")
                     && let Some(token) = api::auth_cookie(text)
@@ -616,6 +620,23 @@ async fn call(
 
 /// この時刻 (起動からの秒) までは VRChat に何も送らない
 static BLOCKED_UNTIL_S: AtomicU32 = AtomicU32::new(0);
+/// 画面の時計: UNIX 時刻 − 起動からの秒数。0 はまだ分からない。
+/// VRChat の応答の `Date` で毎回合わせ直す (ずれは数秒以内)
+static UNIX_MINUS_UPTIME: AtomicU32 = AtomicU32::new(0);
+
+fn set_clock(unix: u64) {
+    let up = Instant::now().as_secs();
+    if let Ok(v) = u32::try_from(unix.saturating_sub(up)) {
+        UNIX_MINUS_UPTIME.store(v, Ordering::Relaxed);
+    }
+}
+
+/// 今の日本時間。まだ分からなければ None
+fn clock_now() -> Option<Clock> {
+    let base = UNIX_MINUS_UPTIME.load(Ordering::Relaxed);
+    (base != 0).then(|| Clock::from_unix_jst(u64::from(base) + Instant::now().as_secs()))
+}
+
 /// 続けて 429 を受けた回数 (待ち時間を倍々に伸ばす)
 static RATE_LIMIT_STREAK: AtomicU32 = AtomicU32::new(0);
 
@@ -1793,6 +1814,8 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
     // 今出しているログインの札を出し始めた時刻
     let mut notice_since: Option<Instant> = None;
     let mut showing_loading = false;
+    // 最後に描いた時計の分 (変わったら描き直す)
+    let mut drawn_minute: Option<(u8, u8)> = None;
     loop {
         if notice_since.is_some() {
             Timer::after(ANIM_FRAME).await;
@@ -1835,7 +1858,8 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                     notice_changed = true;
                 }
                 let flip = notice_since.is_none() && (now >= next_flip || s.next_page);
-                let tick = now >= next_redraw;
+                let minute = clock_now().map(|c| (c.hour, c.minute));
+                let tick = now >= next_redraw || minute != drawn_minute;
                 if !(s.dirty || flip || tick || notice_changed || notice_since.is_some()) {
                     continue;
                 }
@@ -1845,6 +1869,7 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                     s.next_page = false;
                 }
                 next_redraw = now + REDRAW_EVERY;
+                drawn_minute = minute;
                 s.dirty = false;
                 let notice = notice_since.and_then(|t| {
                     let ms = now.saturating_duration_since(t).as_millis().min(u64::from(u32::MAX)) as u32;
@@ -1897,6 +1922,7 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize, n
         None => my_place.label(),
     };
     let head = Head {
+        clock: clock_now(),
         online: s.friends.len(),
         favorites: s.favorites.ids.len(),
         link: s.link,
