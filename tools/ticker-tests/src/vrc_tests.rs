@@ -234,6 +234,10 @@ fn new_frame() -> Vec<u16> {
 
 fn save_ppm(name: &str, data: &[u16]) {
     let Ok(dir) = std::env::var("VRC_PREVIEW_DIR") else { return };
+    save_ppm_in(&dir, name, data);
+}
+
+fn save_ppm_in(dir: &str, name: &str, data: &[u16]) {
     let mut out = format!("P6\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
     for &p in data {
         let r = ((p >> 11) & 0x1f) as u32 * 255 / 31;
@@ -702,11 +706,27 @@ fn clean_previews() {
             save_ppm(&format!("clean_{name}_{page}"), &data);
         }
     }
-    // ログインの知らせ (見出しの帯)
+    // ログインの知らせ (真ん中の札)。止まった姿
+    let mut who = c[3];
+    who.fresh = true;
     let mut data = new_frame();
     clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &h, &c, 0);
-    layouts::draw_banner(&mut Frame(&mut data), &c[3], NoticeKind::Online);
-    save_ppm("clean_notice_banner", &data);
+    clean::draw_login_popup(&mut Frame(&mut data), &who, NoticeKind::Online, 2000);
+    save_ppm("clean_login_popup", &data);
+    // 動き: VRC_ANIM_DIR があれば 30 fps のコマを書く (ffmpeg で GIF にする)
+    if let Ok(dir) = std::env::var("VRC_ANIM_DIR") {
+        let mut n = 0;
+        // 札が出る前の 0.5 秒 → 知らせ → 引っ込んだ後の 0.5 秒
+        for ms in (0..clean::POPUP_MS + 1000).step_by(33) {
+            let mut data = new_frame();
+            clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &h, &c, 0);
+            if (500..500 + clean::POPUP_MS).contains(&ms) {
+                clean::draw_login_popup(&mut Frame(&mut data), &who, NoticeKind::Online, ms - 500);
+            }
+            save_ppm_in(&dir, &format!("f{n:04}"), &data);
+            n += 1;
+        }
+    }
     // だれもいない、自分がゲームの外
     let mut data = new_frame();
     let out = Head { online: 0, me: MePlace { world: "", users: None, since_min: None, instance: 0 }, ..next_head() };

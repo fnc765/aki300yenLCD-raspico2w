@@ -12,7 +12,7 @@
 //!    ワールド名は `/worlds/{id}` を少しずつ読む
 //! 6. 画面は 3×2 の 6 人ずつ (8 秒ごとにページを送る)。各枠の背景はその人がいるワールドの絵を暗くしたもの。
 //!    見出しに自分の居場所 (人数、移ってからの時間)、各枠に名前・ワールド・移ってからの時間・インスタンスの人数。
-//!    ログインした人は数秒だけ見出しに知らせ、しばらく名前を NEW の色にする
+//!    ログインした人は真ん中に大きな札を 6 秒出し (下から跳ねて出る)、しばらく名前を NEW の色にする
 //! 7. インスタンスの人数は `/instances/{location}` を数分ごとに読む。自分の居場所は `GET /auth/user` と
 //!    pipeline の `user-location` から
 //!
@@ -57,7 +57,7 @@ use pico2w_300yen_lcd::vrc::api::{
 };
 use pico2w_300yen_lcd::vrc::clean::{self, CleanLayout};
 use pico2w_300yen_lcd::vrc::design::{Card, IconRef, Link};
-use pico2w_300yen_lcd::vrc::layouts::{self, Head, MePlace, NoticeKind};
+use pico2w_300yen_lcd::vrc::layouts::{Head, MePlace, NoticeKind};
 use pico2w_300yen_lcd::vrc::flash_store::{self, DataArea, IconCache};
 use pico2w_300yen_lcd::vrc::json_scan::{Event, Scanner};
 use pico2w_300yen_lcd::vrc::pipeline::{self, EventKind, FriendEvent};
@@ -199,8 +199,8 @@ const WORLDS_MAX: usize = 24;
 const INSTANCES_MAX: usize = 12;
 /// インスタンスの人数を読み直す間隔
 const INSTANCE_EVERY: Duration = Duration::from_secs(3 * 60);
-/// ログインを見出しに出す時間
-const NOTICE_FOR: Duration = Duration::from_secs(6);
+/// ログインの札を動かす間の描き直しの間隔 (約 30 fps)
+const ANIM_FRAME: Duration = Duration::from_millis(33);
 /// ログインしてからこれだけの間、名前を NEW の色にする (秒)
 const FRESH_SECS: u32 = 10 * 60;
 /// 画面の時間 (分) を進めるため、変化がなくてもこの間隔で描き直す
@@ -1790,10 +1790,15 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
     let mut page = 0usize;
     let mut next_flip = Instant::now() + PAGE_EVERY;
     let mut next_redraw = Instant::now() + REDRAW_EVERY;
-    let mut notice_until: Option<Instant> = None;
+    // 今出しているログインの札を出し始めた時刻
+    let mut notice_since: Option<Instant> = None;
     let mut showing_loading = false;
     loop {
-        Timer::after_millis(200).await;
+        if notice_since.is_some() {
+            Timer::after(ANIM_FRAME).await;
+        } else {
+            Timer::after_millis(200).await;
+        }
         {
             let mut s = shared.borrow_mut();
             if !s.loaded {
@@ -1812,22 +1817,26 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                     continue; // 読み直しの間は前の画面のまま
                 }
                 let now = Instant::now();
-                // 見出しの知らせ: 1 つずつ NOTICE_FOR だけ出す
+                // ログインの札: 1 人ずつ clean::POPUP_MS だけ、動かしながら出す (その間ページは送らない)
+                let popup = Duration::from_millis(u64::from(clean::POPUP_MS));
                 let mut notice_changed = false;
-                if notice_until.is_some_and(|t| now >= t) {
+                // ボタンを押せば札を閉じる
+                let dismissed = notice_since.is_some() && core::mem::take(&mut s.next_page);
+                if dismissed || notice_since.is_some_and(|t| now >= t + popup) {
                     if !s.notices.is_empty() {
                         s.notices.remove(0);
                     }
-                    notice_until = None;
+                    notice_since = None;
+                    notice_changed = true;
+                    next_flip = now + PAGE_EVERY;
+                }
+                if notice_since.is_none() && !s.notices.is_empty() {
+                    notice_since = Some(now);
                     notice_changed = true;
                 }
-                if notice_until.is_none() && !s.notices.is_empty() {
-                    notice_until = Some(now + NOTICE_FOR);
-                    notice_changed = true;
-                }
-                let flip = now >= next_flip || s.next_page;
+                let flip = notice_since.is_none() && (now >= next_flip || s.next_page);
                 let tick = now >= next_redraw;
-                if !(s.dirty || flip || tick || notice_changed) {
+                if !(s.dirty || flip || tick || notice_changed || notice_since.is_some()) {
                     continue;
                 }
                 if flip {
@@ -1837,7 +1846,10 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
                 }
                 next_redraw = now + REDRAW_EVERY;
                 s.dirty = false;
-                let notice = notice_until.and(s.notices.first().cloned());
+                let notice = notice_since.and_then(|t| {
+                    let ms = now.saturating_duration_since(t).as_millis().min(u64::from(u32::MAX)) as u32;
+                    s.notices.first().map(|(id, kind)| (id.clone(), *kind, ms))
+                });
                 page = draw_friends(&mut frame(display), &s, &icons.borrow(), page, notice.as_ref());
             }
         }
@@ -1846,7 +1858,7 @@ async fn display_loop(display: &mut Display, shared: &RefCell<Shared>, icons: &R
 }
 
 /// 6 人ずつの画面 (案C) を描く。描いたページ (ページ数で丸めたもの) を返す
-fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize, notice: Option<&(UserId, NoticeKind)>) -> usize {
+fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize, notice: Option<&(UserId, NoticeKind, u32)>) -> usize {
     let now = now_s();
     let minutes = |t: u32| (t != 0).then(|| (now.saturating_sub(t) / 60).min(u32::from(u16::MAX)) as u16);
     let image = |url: &str| {
@@ -1898,10 +1910,10 @@ fn draw_friends(f: &mut Frame<'_>, s: &Shared, icons: &IconCache, page: usize, n
     let pages = clean::pages(LAYOUT, &cards);
     let page = page % pages;
     clean::draw(f, LAYOUT, &head, &cards, page);
-    if let Some((id, kind)) = notice
+    if let Some((id, kind, ms)) = notice
         && let Some(i) = s.friends.iter().position(|fr| fr.id == *id)
     {
-        layouts::draw_banner(f, &cards[i], *kind);
+        clean::draw_login_popup(f, &cards[i], *kind, *ms);
     }
     page
 }
