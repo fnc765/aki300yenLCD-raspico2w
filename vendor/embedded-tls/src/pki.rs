@@ -59,6 +59,7 @@ where
     Clock: TlsClock,
     CipherSuite: TlsCipherSuite,
 {
+    pinned_key: Option<[u8; 65]>,
     host: Option<heapless::String<64>>,
     certificate_transcript: Option<CipherSuite::Hash>,
     certificate: Option<OwnedCertificate<CERT_SIZE>>,
@@ -83,6 +84,7 @@ where
     #[must_use]
     pub fn new() -> Self {
         Self {
+            pinned_key: None,
             host: None,
             certificate_transcript: None,
             certificate: None,
@@ -117,6 +119,15 @@ where
             return Err(TlsError::Unimplemented);
         };
 
+        // Local extension: a 65-byte SEC1 P-256 public key instead of a DER CA.
+        // Authenticate the TLS transcript directly with the provisioned key.
+        if let Certificate::X509(key) = ca
+            && key.len() == 65 && key[0] == 4
+        {
+            self.pinned_key = Some((*key).try_into().map_err(|_| TlsError::InvalidCertificate)?);
+            self.certificate_transcript.replace(transcript.clone());
+            return Ok(());
+        }
         let mut cn = None;
         for (p, q) in CertificateChain::new(&ca.into(), &cert) {
             cn = verify_certificate(p, q, Clock::now())?;
@@ -135,7 +146,7 @@ where
     }
 
     fn verify_signature(&mut self, verify: CertificateVerifyRef) -> Result<(), TlsError> {
-        let handshake_hash = unwrap!(self.certificate_transcript.take());
+        let handshake_hash = self.certificate_transcript.take().ok_or(TlsError::InvalidCertificate)?;
         let ctx_str = b"TLS 1.3, server CertificateVerify\x00";
         let mut msg: Vec<u8, 146> = Vec::new();
         msg.resize(64, 0x20).map_err(|_| TlsError::EncodeError)?;
@@ -144,6 +155,15 @@ where
         msg.extend_from_slice(&handshake_hash.finalize())
             .map_err(|_| TlsError::EncodeError)?;
 
+        if let Some(key) = self.pinned_key.take() {
+            use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
+            if !matches!(verify.signature_scheme, SignatureScheme::EcdsaSecp256r1Sha256) {
+                return Err(TlsError::InvalidSignature);
+            }
+            let key = VerifyingKey::from_sec1_bytes(&key).map_err(|_| TlsError::InvalidCertificate)?;
+            let sig = Signature::from_der(verify.signature).map_err(|_| TlsError::InvalidSignature)?;
+            return key.verify(&msg, &sig).map_err(|_| TlsError::InvalidSignature);
+        }
         let certificate = unwrap!(self.certificate.as_ref()).try_into()?;
         verify_signature(&msg[..], &certificate, &verify)?;
         Ok(())

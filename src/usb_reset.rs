@@ -15,7 +15,7 @@
 
 use embassy_rp::peripherals::USB;
 use embassy_rp::usb::Driver as UsbDriver;
-use embassy_usb::control::{OutResponse, Recipient, Request, RequestType};
+use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embassy_usb::msos::{
     CompatibleIdFeatureDescriptor, PropertyData, RegistryPropertyFeatureDescriptor, windows_version,
 };
@@ -75,7 +75,21 @@ impl UsbResetHandler {
     }
 }
 
+/// Optional, read-only progress word. Zero disables the request for other firmware.
+pub static PROGRESS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 impl Handler for UsbResetHandler {
+    fn control_in<'a>(&'a mut self, req: Request, buf: &'a mut [u8]) -> Option<InResponse<'a>> {
+        let value = PROGRESS.load(core::sync::atomic::Ordering::Relaxed);
+        if value != 0 && req.request_type == RequestType::Vendor && req.recipient == Recipient::Interface
+            && req.index == u8::from(self.interface) as u16 && req.request == 0x53 && req.length == 4
+        {
+            buf[..4].copy_from_slice(&value.to_le_bytes());
+            return Some(InResponse::Accepted(&buf[..4]));
+        }
+        None
+    }
+
     fn get_string(&mut self, index: StringIndex, _lang_id: u16) -> Option<&str> {
         (index == self.description).then_some("rp2xxx-reset")
     }

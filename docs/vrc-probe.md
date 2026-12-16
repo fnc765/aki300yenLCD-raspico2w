@@ -39,7 +39,7 @@ cd tools/ticker-tests && VRC_PREVIEW_DIR=/tmp/vrc cargo test vrc
 
 - User-Agent は `aki300yenLCD-vrc-probe/<版> https://github.com/fnc765/aki300yenLCD-raspico2w` (VRChat が求める「アプリ名/版 連絡先」)。
 - 呼び出しの間は 1.5 秒 + 0〜1 秒のゆらぎ、承認待ちは `interval` 秒ごと。429 や `slow_down` で 5 秒ずつ延ばす。
-- TLS は証明書を検証しません (`TlsVerify::None`、`ticker` の Open-Meteo と同じ)。常用版に進むときの課題。
+- API の TLS 署名は固定した公開鍵で検証します。鍵の更新手順は [vrc-friends.md](vrc-friends.md) を参照してください。
 
 ## 基板の違い (`board-s12`)
 
