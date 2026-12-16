@@ -773,9 +773,23 @@ fn dense_previews() {
         n.users = Some((7, 40));
         s.push((n, px));
     }
-    let c = next_cards(&s);
+    let worlds: Vec<(&'static str, Vec<u16>)> =
+        ["The Black Cat", "Midnight Rooftop", "Movie & Chill", "Japan Street", "Udon Party", "Night Pool"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| (n, fake_world(64, i as u32)))
+            .collect();
+    let mut c = next_cards(&s);
+    for card in &mut c {
+        card.world_icon = worlds.iter().find(|(n, _)| *n == card.place).map(|(_, px)| IconRef { size: 64, px });
+    }
     let h = Head { online: 14, ..next_head() };
-    for (l, name) in [(CleanLayout::Dense2Col, "4_dense2"), (CleanLayout::DenseTable, "5_table5"), (CleanLayout::Grid6, "6_grid6")] {
+    for (l, name) in [
+        (CleanLayout::Dense2Col, "4_dense2"),
+        (CleanLayout::DenseTable, "5_table5"),
+        (CleanLayout::Grid6, "6_grid6"),
+        (CleanLayout::Grid6Thumb, "7_grid6_thumb"),
+    ] {
         for page in 0..2 {
             let mut data = new_frame();
             clean::draw(&mut Frame(&mut data), l, &h, &c, page);

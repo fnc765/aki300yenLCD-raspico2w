@@ -12,7 +12,7 @@ use core::fmt::Write as _;
 use heapless::String;
 
 use crate::vrc::design::{
-    BG, Card, DIMTEXT, LIVE, Link, PANEL, RULE, SUB, TEXT, WAIT, avatar, dot, fit, status_color, text_width,
+    BG, Card, IconRef, blend, sample, DIMTEXT, LIVE, Link, PANEL, RULE, SUB, TEXT, WAIT, avatar, dot, fit, status_color, text_width,
 };
 use crate::vrc::layouts::{
     GroupKind, Head, NEW, WITH_ME, groups, pill, since_long, since_short, small_text, small_width, users_label,
@@ -30,16 +30,19 @@ pub enum CleanLayout {
     DenseTable,
     /// 3 × 2 で 6 人。名前と時間 / ワールドと人数
     Grid6,
+    /// [`CleanLayout::Grid6`] の各マスの地を、その人がいるワールドのサムネイル (暗くしたもの) にする
+    Grid6Thumb,
 }
 
 impl CleanLayout {
-    pub const ALL: [CleanLayout; 6] = [
+    pub const ALL: [CleanLayout; 7] = [
         CleanLayout::Grid,
         CleanLayout::Table,
         CleanLayout::Worlds,
         CleanLayout::Dense2Col,
         CleanLayout::DenseTable,
         CleanLayout::Grid6,
+        CleanLayout::Grid6Thumb,
     ];
 }
 
@@ -375,7 +378,40 @@ fn draw_dense_table(f: &mut Frame<'_>, cards: &[Card<'_>], page: usize) {
 
 pub const GRID6_PER_PAGE: usize = 6;
 
-fn draw_grid6(f: &mut Frame<'_>, cards: &[Card<'_>], page: usize) {
+/// 正方形の絵の真ん中の帯を `w`×`h` に引き伸ばして、暗くして敷く (`alpha` は 0..=32 の明るさ)
+fn thumb_backdrop(f: &mut Frame<'_>, x: i32, y: i32, w: i32, h: i32, icon: &IconRef<'_>, alpha: u32) {
+    let size16 = u32::from(icon.size) * 16;
+    // 横は全部、縦は枠の縦横比に合わせて真ん中を切り出す
+    let band = (size16 * h as u32 / w as u32).min(size16);
+    let top = (size16 - band) / 2;
+    let (w32, h32) = (w as u32, h as u32);
+    for py in 0..h {
+        for px in 0..w {
+            let (u, v) = (px as u32, py as u32);
+            let c = sample(
+                icon,
+                u * size16 / w32,
+                top + v * band / h32,
+                (u + 1) * size16 / w32,
+                top + (v + 1) * band / h32,
+            );
+            f.put(x + px, y + py, blend(BG, c, alpha));
+        }
+    }
+}
+
+/// 影つきの文字 (絵の上でも読めるように)
+fn shadow_text(f: &mut Frame<'_>, s: &str, x: i32, y: i32, right: i32, c: u16) -> i32 {
+    f.text(s, x + 1, y + 1, right + 1, BG);
+    f.text(s, x, y, right, c)
+}
+
+fn small_right_shadow(f: &mut Frame<'_>, s: &str, right: i32, y: i32, c: u16) -> i32 {
+    small_right(f, s, right + 1, y + 1, BG);
+    small_right(f, s, right, y, c)
+}
+
+fn draw_grid6(f: &mut Frame<'_>, cards: &[Card<'_>], page: usize, thumbs: bool) {
     const CW: i32 = 133;
     const CH: i32 = 39;
     const D: i32 = 25;
@@ -385,6 +421,10 @@ fn draw_grid6(f: &mut Frame<'_>, cards: &[Card<'_>], page: usize) {
     for (i, c) in cards.iter().skip(page * GRID6_PER_PAGE).take(GRID6_PER_PAGE).enumerate() {
         let x = (i as i32 % 3) * (CW + 1);
         let y = HEAD_H + 1 + (i as i32 / 3) * (CH + 1);
+        let pictured = thumbs && c.world_icon.is_some();
+        if let (true, Some(icon)) = (thumbs, c.world_icon.as_ref()) {
+            thumb_backdrop(f, x, y, CW, CH, icon, 13);
+        }
         if c.with_me {
             with_me_bar(f, x + 1, y + 4, CH - 8);
         }
@@ -393,14 +433,23 @@ fn draw_grid6(f: &mut Frame<'_>, cards: &[Card<'_>], page: usize) {
         let right = x + CW - 4;
         let mut nr = right;
         if let Some(m) = c.since_min {
-            nr = small_right(f, &since_short(m), right, y + 6, DIMTEXT) - 4;
+            let t = since_short(m);
+            nr = if pictured { small_right_shadow(f, &t, right, y + 6, SUB) } else { small_right(f, &t, right, y + 6, DIMTEXT) } - 4;
         }
-        name_text(f, c, tx, y + 3, nr);
         let mut wr = right;
         if let Some(u) = c.users {
-            wr = small_right(f, &users_num(u), right, y + 24, SUB) - 4;
+            let t = users_num(u);
+            wr = if pictured { small_right_shadow(f, &t, right, y + 24, TEXT) } else { small_right(f, &t, right, y + 24, SUB) } - 4;
         }
-        world_text(f, c, tx, y + 21, wr);
+        if pictured {
+            let n: String<64> = fit(c.name, nr - tx);
+            shadow_text(f, &n, tx, y + 3, nr, if c.fresh { NEW } else { TEXT });
+            let p: String<96> = fit(place_of(c), wr - tx);
+            shadow_text(f, &p, tx, y + 21, wr, if c.with_me { WITH_ME } else { TEXT });
+        } else {
+            name_text(f, c, tx, y + 3, nr);
+            world_text(f, c, tx, y + 21, wr);
+        }
     }
 }
 
@@ -415,7 +464,7 @@ pub fn pages(layout: CleanLayout, cards: &[Card<'_>], me: u32) -> usize {
         CleanLayout::Worlds => world_pages(cards, me),
         CleanLayout::Dense2Col => cards.len().div_ceil(DENSE2_PER_PAGE).max(1),
         CleanLayout::DenseTable => cards.len().div_ceil(DENSE_TABLE_PER_PAGE).max(1),
-        CleanLayout::Grid6 => cards.len().div_ceil(GRID6_PER_PAGE).max(1),
+        CleanLayout::Grid6 | CleanLayout::Grid6Thumb => cards.len().div_ceil(GRID6_PER_PAGE).max(1),
     }
 }
 
@@ -435,6 +484,7 @@ pub fn draw(f: &mut Frame<'_>, layout: CleanLayout, h: &Head<'_>, cards: &[Card<
         CleanLayout::Worlds => draw_worlds(f, cards, h.me.instance, page),
         CleanLayout::Dense2Col => draw_dense2(f, cards, page),
         CleanLayout::DenseTable => draw_dense_table(f, cards, page),
-        CleanLayout::Grid6 => draw_grid6(f, cards, page),
+        CleanLayout::Grid6 => draw_grid6(f, cards, page, false),
+        CleanLayout::Grid6Thumb => draw_grid6(f, cards, page, true),
     }
 }
