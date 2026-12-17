@@ -373,8 +373,30 @@ pub struct OnlineFriend {
     pub place: Place,
     /// アイコンの元の URL ([`pick_icon`] で選んだもの)。無ければ空
     pub icon: IconUrl,
+    /// インスタンスの鍵 (居場所の文字列の hash、[`instance_key`]。0 = 分からない / プライベート / Web)。
+    /// 文字列そのものは端末側のインスタンスの表にだけ置く (RAM を食うので)
+    pub instance: u32,
+    /// 今の居場所を初めて確認した時刻 (起動からの秒 + 1。0 = 計測対象外)
+    pub moved_at: u32,
+    /// ログインした時刻 (同上)。端末側で書く
+    pub online_at: u32,
     /// 一覧の読み直しでまだ確かめられていない (読み直しが最後まで済んだら、これが残っている人を外す)
     pub stale: bool,
+}
+
+impl OnlineFriend {
+    /// 一覧と移動通知で同じ基準を使う。private は非公開状態が続いている時間。
+    pub fn observe_location(&mut self, previous: Option<&Self>, now: u32) {
+        self.moved_at = if !self.in_game || matches!(self.place, Place::None | Place::Traveling) {
+            0
+        } else if let Some(old) = previous
+            && old.moved_at != 0 && old.world == self.world && old.instance == self.instance && old.place == self.place
+        {
+            old.moved_at
+        } else {
+            now
+        };
+    }
 }
 
 /// 一言 (VRChat は 32 文字まで。UTF-8 で長くなるので余裕を持つ)
@@ -383,6 +405,8 @@ pub type Note = String<96>;
 pub type WorldId = String<48>;
 /// ワールド名
 pub type WorldName = String<64>;
+/// 居場所の文字列 (`wrld_…:12345~friends(usr_…)~region(jp)~nonce(…)`)
+pub type Location = String<192>;
 /// 画像の URL (`https://api.vrchat.cloud/api/1/file/file_<uuid>/<版>/file` で 100 文字ほど)
 pub type IconUrl = String<192>;
 
@@ -426,6 +450,54 @@ impl Place {
     }
 }
 
+/// HTTP の `Date` (`Wed, 16 Dec 2026 07:15:18 GMT`) を UNIX 時刻 (UTC の秒) にする。画面の時計に使う
+pub fn http_date_unix(date: &str) -> Option<u64> {
+    let mut w = date.split_ascii_whitespace();
+    w.next()?; // 曜日
+    let day: i64 = w.next()?.parse().ok()?;
+    let mon = w.next()?;
+    let year: i64 = w.next()?.parse().ok()?;
+    let t = w.next()?;
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let month = MONTHS.iter().position(|m| *m == mon)? as i64 + 1;
+    let tb = t.as_bytes();
+    if tb.len() != 8 || tb[2] != b':' || tb[5] != b':' {
+        return None;
+    }
+    let num = |r: core::ops::Range<usize>| t.get(r).and_then(|s| s.parse::<i64>().ok());
+    let (h, m, s) = (num(0..2)?, num(3..5)?, num(6..8)?);
+    if !(1..=31).contains(&day) || !(1970..=9999).contains(&year) || h > 23 || m > 59 || s > 60 {
+        return None;
+    }
+    unix_from_civil(year, month, day, h, m, s)
+}
+
+/// ISO 8601 の UTC (`2026-12-14T12:34:56.789Z`) を UNIX 時刻にする。`GET /auth/user` の `last_login` に使う
+pub fn iso_unix(t: &str) -> Option<u64> {
+    let b = t.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || !t.ends_with('Z') {
+        return None;
+    }
+    let num = |r: core::ops::Range<usize>| t.get(r).and_then(|s| s.parse::<i64>().ok());
+    let (y, mo, d, h, mi, s) = (num(0..4)?, num(5..7)?, num(8..10)?, num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || y < 1970 || h > 23 || mi > 59 || s > 60 {
+        return None;
+    }
+    unix_from_civil(y, mo, d, h, mi, s)
+}
+
+/// UTC の年月日時分秒を UNIX 時刻へ (Howard Hinnant の days_from_civil)
+fn unix_from_civil(year: i64, month: i64, day: i64, h: i64, m: i64, s: i64) -> Option<u64> {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86400 + h * 3600 + m * 60 + s.min(59)).ok()
+}
+
 /// `location` (`wrld_…:12345~hidden(usr_…)~region(jp)` / `private` / `offline` / `traveling`) を読む。
 /// (ゲームの中か, ワールド ID, 種類)。ワールド ID は分かるときだけ
 pub fn parse_location(location: &str) -> (bool, Option<&str>, Place) {
@@ -456,6 +528,33 @@ pub fn parse_location(location: &str) -> (bool, Option<&str>, Place) {
         Place::Private
     };
     (true, world, place)
+}
+
+/// インスタンスを指す居場所の文字列なら、そのまま返す (`GET /instances/{これ}` に使える)。
+/// ワールドが無い (プライベート、移動中、Web)、長すぎる、パスに入れられない文字があれば None
+pub fn instance_location(location: &str) -> Option<&str> {
+    let (world, instance) = location.split_once(':')?;
+    let ok = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'~' | b'(' | b')' | b'.' | b':');
+    (world.starts_with("wrld_")
+        && !instance.is_empty()
+        && location.len() < 192
+        && parse_location(location).1.is_some()
+        && location.bytes().all(ok))
+    .then_some(location)
+}
+
+/// 居場所の文字列を `f` に書く (ゲームの中か、ワールド、種類、インスタンス)
+pub fn set_location(f: &mut OnlineFriend, value: &str) {
+    let (in_game, world, place) = parse_location(value);
+    f.in_game = in_game;
+    copy_str(&mut f.world, world.unwrap_or(""));
+    f.place = place;
+    f.instance = instance_key(value);
+}
+
+/// インスタンスの鍵 (同じインスタンスなら同じ値。インスタンスを指さない居場所は 0)
+pub fn instance_key(location: &str) -> u32 {
+    instance_location(location).map_or(0, |l| fnv1a(l.as_bytes()).max(1))
 }
 
 /// アイコンに使う画像を選ぶ (VRCX の `userImage` と同じ順: VRC+ のアイコン → プロフィール画像 → アバター)
@@ -507,42 +606,67 @@ pub fn icon_request(url: &str) -> Option<IconRequest> {
 /// 1 ページ分を読み、お気に入りの人だけを `out` に足す
 #[derive(Debug, Default)]
 pub struct FriendsReader {
+    observed_at: u32,
+    game_only: bool,
     /// このページの件数
     pub entries: u16,
     /// このページで見たお気に入りの数 (上限で落ちた分も含む)
     pub matched: u16,
     current: OnlineFriend,
+    location: Location,
+    location_ready: bool,
     user: UserFields,
 }
 
 impl FriendsReader {
+    /// 常時表示はゲーム内の人だけ。診断用の default は Web も含む。
+    pub fn in_game(observed_at: u32) -> Self {
+        Self { observed_at, game_only: true, ..Self::default() }
+    }
+
+    /// id と location の順に依存せず、確定したお気に入りの居場所だけを返す。
+    pub fn take_location(&mut self) -> Option<&str> {
+        core::mem::take(&mut self.location_ready).then_some(self.location.as_str())
+    }
+
     pub fn on_event(&mut self, event: &Event<'_>, favorites: &Favorites, out: &mut Vec<OnlineFriend, ONLINE_MAX>) {
         match *event {
             Event::Start { kind: Kind::Object, depth: 2, .. } => {
                 self.current = OnlineFriend::default();
+                self.location.clear();
+                self.location_ready = false;
                 self.user = UserFields::default();
             }
-            Event::Str { depth: 2, key, value, .. } => match key {
+            Event::Str { depth: 2, key, value, truncated } => match key {
                 "id" => copy_str(&mut self.current.id, value),
                 "location" => {
-                    let (in_game, world, place) = parse_location(value);
-                    self.current.in_game = in_game;
-                    copy_str(&mut self.current.world, world.unwrap_or(""));
-                    self.current.place = place;
+                    set_location(&mut self.current, value);
+                    self.location.clear();
+                    if !truncated && instance_location(value).is_some() {
+                        let _ = self.location.push_str(value);
+                    }
                 }
                 _ => self.user.on_field(key, value),
             },
             Event::End { kind: Kind::Object, depth: 2 } => {
                 self.entries = self.entries.saturating_add(1);
                 if favorites.contains(&self.current.id) {
+                    self.location_ready = !self.location.is_empty();
                     self.matched = self.matched.saturating_add(1);
+                    // ページ件数は全員を数え、表示枠と画像取得はゲーム中の人だけに使う。
+                    if self.game_only && !self.current.in_game {
+                        return;
+                    }
                     self.user.apply(&mut self.current);
-                    let f = core::mem::take(&mut self.current);
-                    // 一覧にいれば書き換える (読み直しの途中で失敗しても、前の一覧が残るように)
+                    let mut f = core::mem::take(&mut self.current);
+                    // 一覧にいれば書き換える (読み直しの途中で失敗しても、前の一覧が残るように)。
                     if let Some(o) = out.iter_mut().find(|o| o.id == f.id) {
+                        f.online_at = o.online_at;
+                        f.observe_location(Some(o), self.observed_at);
                         *o = f;
                         return;
                     }
+                    f.observe_location(None, self.observed_at);
                     // 埋まっていれば、まだ確かめていない人を先に外す
                     if out.is_full()
                         && let Some(i) = out.iter().position(|o| o.stale)
@@ -580,16 +704,20 @@ impl UserFields {
                 copy_str(&mut n, value);
                 self.note = Some(n);
             }
-            "userIcon" => {
-                copy_str(&mut self.user_icon, value);
+            "iconUrl" | "userIcon" => {
+                if value.starts_with("https://") || self.user_icon.is_empty() {
+                    copy_str(&mut self.user_icon, value);
+                }
                 self.has_images = true;
             }
             "profilePicOverrideThumbnail" => {
                 copy_str(&mut self.profile_thumb, value);
                 self.has_images = true;
             }
-            "currentAvatarThumbnailImageUrl" => {
-                copy_str(&mut self.avatar_thumb, value);
+            "currentAvatarImageUrl" | "currentAvatarThumbnailImageUrl" => {
+                if value.starts_with("https://") || self.avatar_thumb.is_empty() {
+                    copy_str(&mut self.avatar_thumb, value);
+                }
                 self.has_images = true;
             }
             _ => {}
@@ -619,6 +747,21 @@ fn trim_to<const N: usize>(s: &str) -> &str {
         end -= 1;
     }
     &s[..end]
+}
+
+/// アイコンが用意できた人から通知。画像未取得の人が後続の通知を止めないようにする。
+pub fn take_ready_notice(
+    pending: &mut Vec<UserId, 4>, friends: &[OnlineFriend], now: u32,
+    lookup: impl Fn(&str) -> Option<usize>,
+) -> Option<(UserId, usize)> {
+    pending.retain(|id| friends.iter().any(|f| f.id == *id && now.saturating_sub(f.online_at) < 60));
+    for (i, id) in pending.iter().enumerate() {
+        let friend = friends.iter().find(|f| f.id == *id)?;
+        if let Some(slot) = icon_request(&friend.icon).and_then(|r| lookup(&r.key)) {
+            return Some((pending.remove(i), slot));
+        }
+    }
+    None
 }
 
 /// 一覧の並べ方: ゲーム内 → join me → 緑 → ask me → busy、同じなら名前順
@@ -675,6 +818,73 @@ impl<const N: usize> TopString<N> {
             copy_str(&mut s, value);
             self.value = Some(s);
         }
+    }
+}
+
+/// `GET /instances/{location}` の人数と定員 (`n_users` / `userCount`、`capacity`)
+#[derive(Debug, Default)]
+pub struct InstanceReader {
+    n_users: Option<u16>,
+    user_count: Option<u16>,
+    capacity: u16,
+}
+
+impl InstanceReader {
+    pub fn on_event(&mut self, event: &Event<'_>) {
+        if let Event::Lit { depth: 1, key, value } = *event {
+            let n = value.parse::<u32>().ok().map(|n| n.min(u32::from(u16::MAX)) as u16);
+            match key {
+                "n_users" => self.n_users = n,
+                "userCount" => self.user_count = n,
+                "capacity" => self.capacity = n.unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+
+    /// (人数, 定員)。定員が分からなければ 0
+    pub fn result(&self) -> Option<(u16, u16)> {
+        self.n_users.or(self.user_count).map(|u| (u, self.capacity))
+    }
+}
+
+/// `GET /auth/user` から自分の居場所を読む (`location`、無ければ `presence.world` + `presence.instance`)
+#[derive(Debug, Default)]
+pub struct MyLocationReader {
+    location: Location,
+    world: WorldId,
+    instance: Location,
+    in_presence: bool,
+}
+
+impl MyLocationReader {
+    pub fn on_event(&mut self, event: &Event<'_>) {
+        match *event {
+            Event::Start { kind: Kind::Object, depth: 2, key } => self.in_presence = key == "presence",
+            Event::End { kind: Kind::Object, depth: 2 } => self.in_presence = false,
+            Event::Str { depth: 1, key: "location", value, truncated: false } => copy_str(&mut self.location, value),
+            Event::Str { depth: 2, key, value, truncated: false } if self.in_presence => match key {
+                "world" => copy_str(&mut self.world, value),
+                "instance" => copy_str(&mut self.instance, value),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// 居場所の文字列 (分からなければ空)
+    pub fn result(&self) -> Location {
+        if instance_location(&self.location).is_some() || self.location.as_str() == "private" || self.location.starts_with("traveling") {
+            return self.location.clone();
+        }
+        let mut s = Location::new();
+        if !self.world.is_empty() && !self.instance.is_empty() {
+            let _ = core::fmt::Write::write_fmt(&mut s, format_args!("{}:{}", self.world, self.instance));
+            if instance_location(&s).is_none() {
+                s.clear();
+            }
+        }
+        s
     }
 }
 

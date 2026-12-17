@@ -234,6 +234,10 @@ fn new_frame() -> Vec<u16> {
 
 fn save_ppm(name: &str, data: &[u16]) {
     let Ok(dir) = std::env::var("VRC_PREVIEW_DIR") else { return };
+    save_ppm_in(&dir, name, data);
+}
+
+fn save_ppm_in(dir: &str, name: &str, data: &[u16]) {
     let mut out = format!("P6\n{WIDTH} {HEIGHT}\n255\n").into_bytes();
     for &p in data {
         let r = ((p >> 11) & 0x1f) as u32 * 255 / 31;
@@ -441,6 +445,7 @@ fn cards(s: &[Sample]) -> Vec<Card<'_>> {
             place: s.place,
             note: s.note,
             icon: s.icon.as_ref().map(|px| IconRef { size: 64, px }),
+            ..Card::default()
         })
         .collect()
 }
@@ -486,6 +491,326 @@ fn design_previews() {
     let mut data = new_frame();
     design::draw(&mut Frame(&mut data), Design::Tiles, &syncing, &[], 0);
     save_ppm("design_empty_syncing", &data);
+}
+
+// ------------------------------------------------------------
+// 次の画面の案 (`vrc::layouts`)。居場所・人数・時間・NEW は作り物
+// ------------------------------------------------------------
+
+use crate::vrc::layouts::{self, Clock, Head, Layout, MePlace, NoticeKind};
+
+struct Next {
+    name: &'static str,
+    status: UserStatus,
+    in_game: bool,
+    place: &'static str,
+    note: &'static str,
+    instance: u32,
+    users: Option<(u16, u16)>,
+    since: Option<u16>,
+    fresh: bool,
+}
+
+fn next_samples() -> Vec<(Next, Vec<u16>)> {
+    use UserStatus::*;
+    let bc = Some((12, 32));
+    let rows = [
+        Next { name: "Mikan", status: JoinMe, in_game: true, place: "The Black Cat", note: "みんなおいで〜", instance: 1, users: bc, since: Some(42), fresh: false },
+        Next { name: "Sora_7", status: JoinMe, in_game: true, place: "The Black Cat", note: "", instance: 1, users: bc, since: Some(8), fresh: false },
+        Next { name: "Rin", status: Active, in_game: true, place: "The Black Cat", note: "", instance: 1, users: bc, since: Some(2), fresh: true },
+        Next { name: "Kurogane", status: Active, in_game: true, place: "Midnight Rooftop", note: "", instance: 2, users: Some((6, 16)), since: Some(75), fresh: false },
+        Next { name: "Yuzu", status: AskMe, in_game: true, place: "Movie & Chill", note: "映画見てる", instance: 3, users: Some((3, 12)), since: Some(130), fresh: false },
+        Next { name: "Tsukimi Dango", status: AskMe, in_game: true, place: "Movie & Chill", note: "声かけてね", instance: 3, users: Some((3, 12)), since: None, fresh: false },
+        Next { name: "ねこまた", status: Active, in_game: true, place: "プライベート", note: "作業中", instance: 0, users: None, since: Some(25), fresh: false },
+        Next { name: "Aoi.", status: Busy, in_game: true, place: "プライベート", note: "撮影中", instance: 0, users: None, since: None, fresh: false },
+        Next { name: "Shiro", status: Active, in_game: false, place: "", note: "スマホから", instance: 0, users: None, since: None, fresh: true },
+    ];
+    rows.into_iter()
+        .enumerate()
+        .map(|(i, r)| (r, fake_icon(64, (i as u32 * 47 + 10) % 360, i as u32)))
+        .collect()
+}
+
+fn next_cards(s: &[(Next, Vec<u16>)]) -> Vec<Card<'_>> {
+    s.iter()
+        .map(|(n, px)| Card {
+            name: n.name,
+            status: n.status,
+            in_game: n.in_game,
+            place: n.place,
+            note: n.note,
+            icon: Some(IconRef { size: 64, px }),
+            instance: n.instance,
+            users: n.users,
+            since_min: n.since,
+            with_me: false,
+            fresh: n.fresh,
+            world_icon: None,
+        })
+        .collect()
+}
+
+fn next_head() -> Head<'static> {
+    Head {
+        clock: Some(Clock { month: 12, day: 16, weekday: 3, hour: 16, minute: 15 }),
+        synced: Some(Clock { month: 12, day: 16, weekday: 3, hour: 16, minute: 14 }),
+        last_login_min: Some(2 * 1440 + 300),
+        online: 9,
+        favorites: 18,
+        link: Link::Live,
+        me: MePlace { world: "The Black Cat", users: Some((12, 32)), since_min: Some(25), instance: 1 },
+    }
+}
+
+#[test]
+fn layouts_render_every_page_without_panicking() {
+    let s = next_samples();
+    let c = next_cards(&s);
+    for take in [0usize, 1, 3, 9] {
+        for l in Layout::ALL {
+            for page in 0..layouts::pages(l, &c[..take], 1) + 1 {
+                for phase in 0..2 {
+                    let mut data = new_frame();
+                    layouts::draw(&mut Frame(&mut data), l, &next_head(), &c[..take], page, phase);
+                }
+            }
+        }
+    }
+    let mut data = new_frame();
+    for k in [NoticeKind::Online, NoticeKind::Active, NoticeKind::Offline] {
+        layouts::draw_banner(&mut Frame(&mut data), &c[0], k);
+        layouts::draw_spotlight_notice(&mut Frame(&mut data), &c[0], k);
+    }
+}
+
+#[test]
+fn since_and_users_labels() {
+    assert_eq!(layouts::since_long(8).as_str(), "8分");
+    assert_eq!(layouts::since_long(60).as_str(), "1時間");
+    assert_eq!(layouts::since_long(75).as_str(), "1時間15分");
+    assert_eq!(layouts::since_short(75).as_str(), "1h15");
+    assert_eq!(layouts::users_label((12, 32)).as_str(), "12/32人");
+    assert_eq!(layouts::users_label((3, 0)).as_str(), "3人");
+}
+
+#[test]
+fn layout_previews() {
+    let s = next_samples();
+    let c = next_cards(&s);
+    let h = next_head();
+    for (l, name) in [(Layout::TilesPlus, "a_tiles"), (Layout::Worlds, "b_worlds"), (Layout::Trio, "c_trio")] {
+        for page in 0..2 {
+            let mut data = new_frame();
+            layouts::draw(&mut Frame(&mut data), l, &h, &c, page, 0);
+            save_ppm(&format!("next_{name}_{page}"), &data);
+        }
+    }
+    let mut data = new_frame();
+    layouts::draw(&mut Frame(&mut data), Layout::TilesPlus, &h, &c, 0, 1);
+    save_ppm("next_a_tiles_0_phase1", &data);
+    // 通知: 帯 (A の上に) と全体
+    let mut data = new_frame();
+    layouts::draw(&mut Frame(&mut data), Layout::TilesPlus, &h, &c, 0, 0);
+    layouts::draw_banner(&mut Frame(&mut data), &c[2], NoticeKind::Online);
+    save_ppm("next_notice_banner", &data);
+    let mut data = new_frame();
+    layouts::draw_spotlight_notice(&mut Frame(&mut data), &c[2], NoticeKind::Online);
+    save_ppm("next_notice_full", &data);
+}
+
+// ------------------------------------------------------------
+// 作り物のワールドの絵 (見本用)
+// ------------------------------------------------------------
+
+/// 作り物のワールドの絵 (空、地面、建物の影)
+fn fake_world(size: u16, kind: u32) -> Vec<u16> {
+    let s = size as i32;
+    let skies = [(8u16, 10u16, 24u16), (30, 20, 12), (4, 24, 28), (20, 8, 22)];
+    let (sr, sg, sb) = skies[kind as usize % skies.len()];
+    let mut px = vec![0u16; (s * s) as usize];
+    for y in 0..s {
+        for x in 0..s {
+            let t = y as u16 * 16 / size;
+            let (mut r, mut g, mut b) = (sr + t, sg + t * 2, sb + t);
+            // 月 / 太陽
+            let (dx, dy) = (x - s * 3 / 4, y - s / 4);
+            if dx * dx + dy * dy < (s / 8) * (s / 8) {
+                (r, g, b) = (31, 58, 20);
+            }
+            // 建物の影
+            let hgt = s / 2 + ((x * 7 + kind as i32 * 13) % 5) * s / 20 - if (x / (s / 6)) % 2 == 0 { s / 8 } else { 0 };
+            if y > hgt {
+                (r, g, b) = (3, 4, 8);
+                if (x % 5 == 2) && (y % 6 == 3) && y < s - 4 {
+                    (r, g, b) = (30, 52, 10);
+                }
+            }
+            px[(y * s + x) as usize] = (r.min(31) << 11) | (g.min(63) << 5) | b.min(31);
+        }
+    }
+    px
+}
+
+// ------------------------------------------------------------
+// 飾りなしの案 (`vrc::clean`)
+// ------------------------------------------------------------
+
+use crate::vrc::clean::{self, CleanLayout};
+
+#[test]
+fn clean_renders_every_page_without_panicking() {
+    let s = next_samples();
+    let c = next_cards(&s);
+    for take in [0usize, 1, 3, 9] {
+        for l in CleanLayout::ALL {
+            for page in 0..clean::pages(l, &c[..take]) + 1 {
+                let mut data = new_frame();
+                clean::draw(&mut Frame(&mut data), l, &next_head(), &c[..take], page);
+            }
+        }
+    }
+}
+
+/// `vrc_friends` の画面 (案C) の見本。14 人いる体にする (ページの数が分かるように)。
+/// ワールドの絵はファームと同じく 40 px の正方形に切り抜いたもの
+#[test]
+fn clean_previews() {
+    let mut s = next_samples();
+    let extra = next_samples();
+    for (mut n, px) in extra.into_iter().take(5) {
+        n.name = match n.name {
+            "Mikan" => "Hinata",
+            "Sora_7" => "Kotone",
+            "Rin" => "Natsume",
+            "Kurogane" => "Pikopiko",
+            _ => "Haru_bot",
+        };
+        n.fresh = false;
+        n.instance += 10;
+        n.place = ["Japan Street", "Udon Party", "Japan Street", "Night Pool", "Japan Street"][s.len() % 5];
+        n.users = Some((7, 40));
+        s.push((n, px));
+    }
+    let worlds: Vec<(&'static str, Vec<u16>)> =
+        ["The Black Cat", "Midnight Rooftop", "Movie & Chill", "Japan Street", "Udon Party", "Night Pool"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| (n, fake_world(40, i as u32)))
+            .collect();
+    let mut c = next_cards(&s);
+    c.retain(|card| card.in_game);
+    for card in &mut c {
+        card.world_icon = worlds.iter().find(|(n, _)| *n == card.place).map(|(_, px)| IconRef { size: 40, px });
+    }
+    let h = Head { online: c.len(), ..next_head() };
+    for (l, name) in [(CleanLayout::Grid6, "grid6"), (CleanLayout::Grid6Thumb, "grid6_thumb")] {
+        for page in 0..clean::pages(l, &c) {
+            let mut data = new_frame();
+            clean::draw(&mut Frame(&mut data), l, &h, &c, page);
+            save_ppm(&format!("clean_{name}_{page}"), &data);
+        }
+    }
+    // ログインの知らせ (真ん中の札)。止まった姿
+    let mut who = c[3];
+    who.fresh = true;
+    let mut data = new_frame();
+    clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &h, &c, 0);
+    clean::draw_login_popup(&mut Frame(&mut data), &who, NoticeKind::Online, 2000);
+    save_ppm("clean_login_popup", &data);
+    // 漢字の名前 (大きな字の表に無い字は本文の字を拡大して描く)
+    let mut kanji = who;
+    kanji.name = "黒鉄の魔法使い";
+    let mut data = new_frame();
+    clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &h, &c, 0);
+    clean::draw_login_popup(&mut Frame(&mut data), &kanji, NoticeKind::Online, 2000);
+    save_ppm("clean_login_popup_kanji", &data);
+    // 動き: VRC_ANIM_DIR があれば 30 fps のコマを書く (ffmpeg で GIF にする)
+    if let Ok(dir) = std::env::var("VRC_ANIM_DIR") {
+        let mut n = 0;
+        // 札が出る前の 0.5 秒 → 知らせ → 引っ込んだ後の 0.5 秒
+        for ms in (0..clean::POPUP_MS + 1000).step_by(33) {
+            let mut data = new_frame();
+            let active = (500..500 + clean::POPUP_MS).contains(&ms);
+            let moving = active && !clean::popup_stationary(ms - 500);
+            clean::begin_grid(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &h, &c, 0, false);
+            for (i, card) in c.iter().take(clean::GRID6_PER_PAGE).enumerate() {
+                clean::draw_grid6_cell(&mut Frame(&mut data), i, card, true, moving);
+            }
+            if active {
+                clean::draw_login_popup(&mut Frame(&mut data), &who, NoticeKind::Online, ms - 500);
+            }
+            save_ppm_in(&dir, &format!("f{n:04}"), &data);
+            n += 1;
+        }
+    }
+    // だれもいない、自分がゲームの外
+    let mut data = new_frame();
+    let out = Head { online: 0, me: MePlace { world: "", users: None, since_min: None, instance: 0 }, ..next_head() };
+    clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &out, &[], 0);
+    save_ppm("clean_empty", &data);
+    // だれもいない。最近オフラインになった人を灰色で並べる (新しい順、時間はオフラインになってから)
+    let mut off: Vec<Card<'_>> = c.iter().take(5).copied().collect();
+    for (card, m) in off.iter_mut().zip([3u16, 18, 52, 140, 400]) {
+        card.status = UserStatus::Offline;
+        card.in_game = false;
+        card.since_min = Some(m);
+        card.world_icon = None;
+        card.users = None;
+        card.fresh = false;
+    }
+    let mut data = new_frame();
+    clean::draw_with_offline(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &out, &[], &off, 0);
+    save_ppm("clean_offline", &data);
+}
+
+#[test]
+fn http_date_becomes_jst_clock() {
+    use crate::vrc::api::http_date_unix;
+    let u = http_date_unix("Wed, 16 Dec 2026 07:15:18 GMT").unwrap();
+    assert_eq!(u, 1_797_405_318);
+    assert_eq!(Clock::from_unix_jst(u), Clock { month: 12, day: 16, weekday: 3, hour: 16, minute: 15 });
+    // 日本時間で日付と月と年をまたぐ
+    let u = http_date_unix("Thu, 31 Dec 2026 20:00:00 GMT").unwrap();
+    assert_eq!(Clock::from_unix_jst(u), Clock { month: 1, day: 1, weekday: 5, hour: 5, minute: 0 });
+    // うるう日
+    let u = http_date_unix("Tue, 29 Feb 2028 23:59:59 GMT").unwrap();
+    assert_eq!(Clock::from_unix_jst(u), Clock { month: 3, day: 1, weekday: 3, hour: 8, minute: 59 });
+    assert_eq!(Clock::from_unix_jst(0), Clock { month: 1, day: 1, weekday: 4, hour: 9, minute: 0 });
+    assert_eq!(crate::vrc::api::iso_unix("2026-12-16T07:15:18.123Z"), Some(1_797_405_318));
+    assert_eq!(crate::vrc::api::iso_unix("2026-12-16T07:15:18Z"), Some(1_797_405_318));
+    assert_eq!(crate::vrc::api::iso_unix("2026-12-16 07:15:18"), None);
+    assert_eq!(crate::vrc::api::iso_unix(""), None);
+    for bad in ["", "Wed, 16 Dec 2026", "Wed, 16 Foo 2026 07:15:18 GMT", "Wed, 16 Dec 2026 25:15:18 GMT", "Wed, 32 Dec 2026 07:15:18 GMT"] {
+        assert_eq!(http_date_unix(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn noto_font_tables_are_read() {
+    use crate::noto::{BIG, BODY, SMALL};
+    assert_eq!((BODY.line(), BODY.baseline()), (14, 12));
+    // 漢字・かな・ASCII・記号は本文の表にある
+    for ch in ['漢', 'あ', 'ア', 'A', 'g', '…', '♡', '★', 'é'] {
+        let g = BODY.glyph(ch).unwrap_or_else(|| panic!("{ch} がない"));
+        assert!(g.width > 0 && g.height > 0 && g.advance > 0, "{ch}");
+    }
+    // 全角は 14 px 幅、上端は行の中に収まる
+    let kan = BODY.glyph('漢').unwrap();
+    assert_eq!(kan.advance, 14);
+    assert!(kan.top >= 0 && i32::from(kan.top) + i32::from(kan.height) <= 15);
+    // 収録外 (絵文字) は □ の幅で送る
+    assert_eq!(BODY.advance('😀'), BODY.advance('□'));
+    assert!(BODY.text_width("Kurogane") < 14 * 8);
+    // 大きな表は漢字を持たない (本文を拡大する)、小さな表は数字を持つ
+    assert!(BIG.glyph('漢').is_none() && BIG.glyph('K').is_some() && BIG.glyph('ぁ').is_some());
+    assert!(SMALL.glyph('7').is_some() && SMALL.glyph('あ').is_none());
+    // 描くとアルファが出る
+    let mut n = 0;
+    BODY.draw_text("漢", 0, 0, 100, |_, _, a| {
+        assert!(a > 0);
+        n += 1;
+    });
+    assert!(n > 20);
 }
 
 #[test]
@@ -575,5 +900,167 @@ fn certificate_messages_fit_display() {
             assert!(line.chunks_exact(WIDTH as usize).all(|row| row[396..].iter().all(|&p| p == screen::BLACK)));
         }
         save_ppm(name, &data);
+    }
+}
+
+#[test]
+fn streamed_tiles_show_both_images_and_reuse_the_same_buffers() {
+    use crate::vrc::store::{ICON_HEADER_LEN, ICON_PIXELS, ICON_SLOT_LEN, IconSlot};
+    let samples = next_samples();
+    let mut cards = next_cards(&samples);
+    let h = next_head();
+    let layout = CleanLayout::Grid6Thumb;
+    for card in &mut cards {
+        card.icon = None;
+        card.world_icon = None;
+    }
+    let mut actual = new_frame();
+    clean::begin_grid(&mut Frame(&mut actual), layout, &h, &cards, 0, false);
+    let mut record = [0; ICON_SLOT_LEN];
+    let mut icon = [0; ICON_PIXELS];
+    let mut world = [0; ICON_PIXELS];
+    for (i, card) in cards.iter().take(6).enumerate() {
+        for (buf, color) in [(&mut icon, 0xf800), (&mut world, 0x07e0)] {
+            IconSlot::encode("sample", i as u32, &[color; ICON_PIXELS], &mut record);
+            let slot = IconSlot::decode(&record).unwrap();
+            assert!(slot.pixels_ok(&record[ICON_HEADER_LEN..], buf));
+        }
+        let mut tile = *card;
+        tile.icon = Some(IconRef { size: 40, px: &icon });
+        tile.world_icon = Some(IconRef { size: 40, px: &world });
+        clean::draw_grid6_cell(&mut Frame(&mut actual), i, &tile, true, false);
+    }
+    let mut expected = new_frame();
+    for c in &mut cards {
+        c.icon = Some(IconRef { size: 40, px: &icon });
+        c.world_icon = Some(IconRef { size: 40, px: &world });
+    }
+    clean::draw(&mut Frame(&mut expected), layout, &h, &cards, 0);
+    assert_eq!(actual, expected);
+    for i in 0..6 {
+        let start = (17 + 40 * (i / 3)) * WIDTH as usize + 134 * (i % 3);
+        assert_eq!(actual[start + 19 * WIDTH as usize + 17], 0xf800);
+        assert_ne!(actual[start + 2 * WIDTH as usize + 29] & 0x07e0, 0);
+    }
+}
+
+#[test]
+fn animated_notice_reuses_pixels_without_sd_and_matches_uncropped_images() {
+    let mut work = [0; 32768];
+    let pixels = fake_world(40, 3);
+    let mut full = [0; 1600];
+    full.copy_from_slice(&pixels);
+    let mut cached = [0; 1600];
+    for tile in 0..=6 {
+        for world in [false, true] {
+            let idx = tile * 2 + usize::from(world);
+            clean::popup_image(&mut work, tile, world, idx, &mut cached, |dst| {
+                dst.copy_from_slice(&full);
+                true
+            }).unwrap();
+        }
+    }
+    for tile in 0..=6 {
+        for world in [false, true] {
+            let idx = tile * 2 + usize::from(world);
+            cached.fill(0);
+            clean::popup_image(&mut work, tile, world, idx, &mut cached, |_| panic!("repeat SD read")).unwrap();
+            if !world { assert_eq!(cached, full); }
+            let render = |px: &[u16], ms| {
+                let mut frame = new_frame();
+                let card = Card { name: "TEST", world_icon: Some(IconRef { size: 40, px }), ..Default::default() };
+                if tile == 6 {
+                    clean::draw_login_popup(&mut Frame(&mut frame), &card, NoticeKind::Online, ms);
+                } else {
+                    clean::draw_grid6_cell(&mut Frame(&mut frame), tile, &card, true, !clean::popup_stationary(ms));
+                }
+                frame
+            };
+            for ms in [130, 400, 5800] {
+                assert!(render(&cached, ms) == render(&full, ms));
+            }
+        }
+    }
+    assert!(clean::popup_stationary(380));
+    assert!(clean::popup_stationary(5700));
+    assert!(!clean::popup_stationary(5701));
+}
+
+#[test]
+fn world_labels_leave_room_for_counts_and_timers() {
+    let mut data = new_frame();
+    let mut cards = [Card { name: "名前", in_game: true, ..Default::default() }; 6];
+    for (i, title) in ["幻想的な夜の街並み", "日本語とEnglish", "The Black Cat", "プライベート", "星空の温泉", "雨の降る静かな部屋"].iter().enumerate() {
+        cards[i].place = title;
+        cards[i].since_min = Some([0, 1, 59, 60, 599, 600][i]);
+        cards[i].users = (i != 3).then_some((12, 32));
+    }
+    clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &next_head(), &cards, 0);
+    save_ppm("world_timer", &data);
+    let mut plain = new_frame();
+    for c in &mut cards { c.place = ""; }
+    clean::draw(&mut Frame(&mut plain), CleanLayout::Grid6Thumb, &next_head(), &cards, 0);
+    for i in 0..6 {
+        let start = (17 + 40 * (i / 3)) * WIDTH as usize + 134 * (i % 3);
+        let mut changed = false;
+        for row in 0..39 {
+            let x = start + row * WIDTH as usize;
+            if i != 3 {
+                assert_eq!(data[x + 98..x + 132], plain[x + 98..x + 132]);
+            }
+            changed |= data[x + 34..x + 98] != plain[x + 34..x + 98];
+        }
+        assert!(changed);
+    }
+}
+
+#[test]
+fn recent_and_solo_badges_are_independent() {
+    let samples = next_samples();
+    let mut cards = next_cards(&samples);
+    let pictures = fake_world(40, 2);
+    let cases = [
+        (Some(0), Some((1, 32)), true, true),
+        (Some(5), Some((2, 32)), true, false),
+        (Some(6), Some((1, 0)), false, true),
+        (Some(65), Some((1, 16)), false, true),
+        (Some(3), None, true, false),
+        (None, None, false, false),
+    ];
+    for (i, &(minutes, users, _, _)) in cases.iter().enumerate() {
+        cards[i].since_min = minutes;
+        cards[i].users = users;
+        if i < 3 { cards[i].world_icon = Some(IconRef { size: 40, px: &pictures }); }
+    }
+    let mut data = new_frame();
+    clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &next_head(), &cards[..6], 0);
+    for (i, &(_, _, recent, solo)) in cases.iter().enumerate() {
+        let x = (i % 3) * 134 + 129;
+        let y = (i / 3) * 40 + 17;
+        assert_eq!(data[(y + 4) * WIDTH as usize + x] == screen::rgb(63, 49, 12), recent);
+        assert_eq!(data[(y + 22) * WIDTH as usize + x] == screen::rgb(18, 60, 46), solo);
+    }
+    save_ppm("recent_solo", &data);
+    clean::draw_login_popup(&mut Frame(&mut data), &cards[0], NoticeKind::Online, 800);
+    save_ppm("solo_popup", &data);
+}
+
+#[test]
+fn heartbeat_changes_only_the_right_edge_and_preserves_the_grid() {
+    let samples = next_samples();
+    let cards = next_cards(&samples);
+    for (link, label) in [(Link::Live, "live"), (Link::Syncing, "wait"), (Link::Offline, "off")] {
+        let mut data = new_frame();
+        let head = Head { link, ..next_head() };
+        clean::draw(&mut Frame(&mut data), CleanLayout::Grid6Thumb, &head, &cards[..6], 0);
+        let start = data.clone();
+        for second in 1..=3 {
+            clean::heartbeat(&mut Frame(&mut data), second);
+            assert_eq!(data == start, second == 3);
+            for (i, (&p, &q)) in data.iter().zip(&start).enumerate() {
+                if p != q { assert!(i / (WIDTH as usize) < 16 && i % WIDTH as usize >= WIDTH as usize - 14); }
+            }
+            save_ppm(&format!("pulse_{label}_{second}"), &data);
+        }
     }
 }

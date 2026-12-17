@@ -105,6 +105,12 @@ fn token_record_round_trip_and_rejects_damage() {
     let rec = TokenRecord { token: "authcookie_0123-abcd".try_into().unwrap(), name: "ちょこ".try_into().unwrap() };
     let page = rec.encode();
     assert_eq!(TokenRecord::decode(&page), Some(rec.clone()));
+    assert_eq!(TokenRecord::decode(&page[..TOKEN_RECORD_LEN - 1]), None);
+    let mut forged = page;
+    forged[8] = b'\r';
+    let crc = crc32(&forged[..252]);
+    forged[252..].copy_from_slice(&crc.to_le_bytes());
+    assert_eq!(TokenRecord::decode(&forged), None);
     let mut bad = page;
     bad[10] ^= 1;
     assert_eq!(TokenRecord::decode(&bad), None);
@@ -137,6 +143,11 @@ fn icon_slot_round_trip_and_choice() {
     assert_eq!(pick_slot(&[s("a", 5), s("b", 1), s("c", 3)], |k| k == "b"), 2);
     // 全部使っていれば一番古いもの
     assert_eq!(pick_slot(&[s("a", 5), s("b", 1), s("c", 3)], |_| true), 1);
+    // 今いる人の絵を追い出さずに書けるか
+    assert!(has_spare_slot(&[s("a", 1), None], |_| true));
+    assert!(has_spare_slot(&[s("a", 1), s("b", 2)], |k| k == "a"));
+    assert!(!has_spare_slot(&[s("a", 1), s("b", 2)], |_| true));
+    assert!(!has_spare_slot(&[], |_| false));
 }
 
 // ------------------------------------------------------------
@@ -382,6 +393,7 @@ fn make_png(w: usize, h: usize, color: u8, depth: u8, px: impl Fn(usize, usize) 
 
 fn decode_png(png: &[u8], chunk: usize) -> Result<Vec<u16>, PngError> {
     let mut d = Box::new(PngIcon::new());
+    d.popup_buffer().fill(0xa5); // 前の通知の画素が残っている状態
     d.reset();
     for part in png.chunks(chunk) {
         d.feed(part)?;
@@ -454,4 +466,269 @@ fn png_rejects_other_formats_and_truncation() {
     assert_eq!(decode_png(b"RIFF\0\0\0\0WEBPVP8 ", 4), Err(PngError::NotPng(Format::Webp)));
     let png = make_png(64, 64, 2, 8, |_, _| vec![1, 2, 3], None);
     assert_eq!(decode_png(&png[..png.len() / 2], 100), Err(PngError::Corrupt));
+}
+
+// ------------------------------------------------------------
+// インスタンス、自分の居場所、移った時刻
+// ------------------------------------------------------------
+
+fn scan(json: &str, mut on: impl FnMut(&crate::vrc::json_scan::Event<'_>)) {
+    let mut sc = Scanner::new();
+    sc.feed(json.as_bytes(), |e| on(&e));
+    sc.finish(|e| on(&e));
+}
+
+#[test]
+fn instance_location_and_key() {
+    let w = "wrld_4cf554b4-430c-4f8f-b53e-1f294eed230b";
+    let loc = format!("{w}:12345~friends(usr_x)~region(jp)~nonce(ab-cd)");
+    assert_eq!(instance_location(&loc), Some(loc.as_str()));
+    assert_eq!(instance_location("private"), None);
+    assert_eq!(instance_location("offline"), None);
+    assert_eq!(instance_location("traveling:traveling"), None);
+    assert_eq!(instance_location(&format!("{w}:")), None);
+    assert_eq!(instance_location(&format!("{w}:1 2")), None);
+    assert_eq!(instance_location(&format!("{w}:1/../x")), None);
+    // 192 バイト以上 (切り詰められたかもしれない) は使わない
+    assert_eq!(instance_location(&format!("{w}:{}", "1".repeat(160))), None);
+
+    let mut f = OnlineFriend::default();
+    set_location(&mut f, &loc);
+    assert!(f.in_game);
+    assert_eq!(f.world.as_str(), w);
+    assert_eq!(f.place, Place::Friends);
+    assert_eq!(f.instance, instance_key(&loc));
+    assert_ne!(f.instance, 0);
+    let mut g = OnlineFriend::default();
+    set_location(&mut g, &loc);
+    assert_eq!(f.instance, g.instance);
+    set_location(&mut g, &format!("{w}:99999"));
+    assert_ne!(f.instance, g.instance);
+    set_location(&mut g, "private");
+    assert_eq!((g.instance, g.place), (0, Place::Private));
+}
+
+#[test]
+fn instance_users_are_read() {
+    let mut r = InstanceReader::default();
+    scan(r#"{"id":"wrld_x:1","n_users":12,"userCount":11,"capacity":32,"users":[{"n_users":99}]}"#, |e| r.on_event(e));
+    assert_eq!(r.result(), Some((12, 32)));
+    let mut r = InstanceReader::default();
+    scan(r#"{"userCount":5}"#, |e| r.on_event(e));
+    assert_eq!(r.result(), Some((5, 0)));
+    let mut r = InstanceReader::default();
+    scan(r#"{"capacity":32}"#, |e| r.on_event(e));
+    assert_eq!(r.result(), None);
+}
+
+#[test]
+fn my_location_is_read_from_current_user() {
+    let mut r = MyLocationReader::default();
+    scan(r#"{"displayName":"me","location":"wrld_a:7~hidden(usr_m)","presence":{"world":"wrld_b","instance":"1"}}"#, |e| r.on_event(e));
+    assert_eq!(r.result().as_str(), "wrld_a:7~hidden(usr_m)");
+    // location が空なら presence から組み立てる
+    let mut r = MyLocationReader::default();
+    scan(r#"{"location":"","presence":{"world":"wrld_b","instance":"42~region(jp)","status":"active"}}"#, |e| r.on_event(e));
+    assert_eq!(r.result().as_str(), "wrld_b:42~region(jp)");
+    let mut r = MyLocationReader::default();
+    scan(r#"{"location":"private"}"#, |e| r.on_event(e));
+    assert_eq!(r.result().as_str(), "private");
+    let mut r = MyLocationReader::default();
+    scan(r#"{"location":"offline","presence":{"world":"offline","instance":"offline"}}"#, |e| r.on_event(e));
+    assert_eq!(r.result().as_str(), "");
+}
+
+#[test]
+fn pipeline_my_location_and_world_thumbnail() {
+    let (k, ev) = event_of(
+        r#"{"type":"user-location","content":"{\"userId\":\"usr_me\",\"location\":\"wrld_y:9~region(jp)\",\"world\":{\"id\":\"wrld_y\",\"name\":\"Udon Party\",\"thumbnailImageUrl\":\"https://api.vrchat.cloud/api/1/image/file_t/2/256\"}}"}"#,
+    );
+    assert_eq!(k, EventKind::MyLocation);
+    assert_eq!(ev.location_raw.as_str(), "wrld_y:9~region(jp)");
+    assert_eq!(ev.world_name.as_deref(), Some("Udon Party"));
+    assert_eq!(ev.world_thumb.as_str(), "https://api.vrchat.cloud/api/1/image/file_t/2/256");
+    assert_eq!(icon_request(&ev.world_thumb).unwrap().api_path.as_deref(), Some("/image/file_t/2/128"));
+}
+
+#[test]
+fn pipeline_location_sets_instance_and_active_clears_it() {
+    let (k, ev) = event_of(r#"{"type":"friend-location","content":"{\"userId\":\"usr_a\",\"location\":\"wrld_y:9~friends(usr_a)\",\"user\":{}}"}"#);
+    let f = ev.merged(k, None);
+    assert_eq!(f.instance, instance_key("wrld_y:9~friends(usr_a)"));
+    assert_ne!(f.instance, 0);
+    let (k, ev) = event_of(r#"{"type":"friend-active","content":"{\"userId\":\"usr_a\",\"platform\":\"web\",\"user\":{}}"}"#);
+    let g = ev.merged(k, Some(&f));
+    assert_eq!((g.instance, g.world.as_str(), g.in_game), (0, "", false));
+}
+
+/// 読み直しでも、端末が見たログインの時刻は残す。居場所が同じなら移った時刻も残す
+#[test]
+fn resync_keeps_times_seen_by_the_device() {
+    let mut fav = Favorites::default();
+    assert!(fav.insert("usr_b"));
+    assert!(fav.insert("usr_c"));
+    let mut out = heapless::Vec::<OnlineFriend, ONLINE_MAX>::new();
+    let list = r#"[{"id":"usr_b","displayName":"B","location":"wrld_a:1"},{"id":"usr_c","displayName":"C","location":"wrld_a:2"}]"#;
+    let mut r = FriendsReader::in_game(200);
+    scan(list, |e| r.on_event(e, &fav, &mut out));
+    for f in out.iter_mut() {
+        f.online_at = 100;
+        assert_eq!(f.moved_at, 200);
+    }
+    let again = r#"[{"id":"usr_b","displayName":"B","location":"wrld_a:1"},{"id":"usr_c","displayName":"C","location":"wrld_a:3"}]"#;
+    let mut r = FriendsReader::in_game(500);
+    scan(again, |e| r.on_event(e, &fav, &mut out));
+    let b = out.iter().find(|f| f.id == "usr_b").unwrap();
+    let c = out.iter().find(|f| f.id == "usr_c").unwrap();
+    assert_eq!((b.online_at, b.moved_at), (100, 200));
+    assert_eq!((c.online_at, c.moved_at), (100, 500));
+}
+
+#[test]
+fn instance_requests_follow_complete_favorites_in_any_field_order() {
+    let mut favorites = Favorites::default();
+    favorites.insert("usr_a");
+    favorites.insert("usr_b");
+    let mut reader = FriendsReader::default();
+    let mut online = heapless::Vec::new();
+    let mut locations = vec![];
+    let mut scanner = Scanner::new();
+    let json = br#"[{"location":"wrld_x:1","id":"usr_a"},
+                   {"id":"usr_other","location":"wrld_x:2"},
+                   {"id":"usr_b","location":"wrld_y:3"},
+                   {"id":"usr_a","location":"private"}]"#;
+    for part in json.chunks(3) {
+        scanner.feed(part, |e| {
+            reader.on_event(&e, &favorites, &mut online);
+            if let Some(location) = reader.take_location() {
+                assert!(matches!(e, crate::vrc::json_scan::Event::End { depth: 2, .. }));
+                locations.push(location.to_owned());
+                assert!(reader.take_location().is_none());
+            }
+        });
+    }
+    assert_eq!(locations, ["wrld_x:1", "wrld_y:3"]);
+}
+
+#[test]
+fn truncated_location_never_becomes_an_instance_request() {
+    use crate::vrc::json_scan::{Event, Kind};
+    let mut favorites = Favorites::default();
+    favorites.insert("usr_a");
+    let mut reader = FriendsReader::default();
+    let mut online = heapless::Vec::new();
+    for event in [
+        Event::Start { kind: Kind::Object, depth: 2, key: "" },
+        Event::Str { depth: 2, key: "id", value: "usr_a", truncated: false },
+        Event::Str { depth: 2, key: "location", value: "wrld_x:1", truncated: true },
+        Event::End { kind: Kind::Object, depth: 2 },
+    ] {
+        reader.on_event(&event, &favorites, &mut online);
+        assert!(reader.take_location().is_none());
+    }
+}
+
+#[test]
+fn friend_list_uses_icon_url_then_current_avatar_image() {
+    let mut favorites = Favorites::default();
+    favorites.insert("usr_a");
+    favorites.insert("usr_b");
+    let mut reader = FriendsReader::default();
+    let mut online = heapless::Vec::new();
+    let mut scanner = Scanner::new();
+    let json = br#"[{"id":"usr_a","iconUrl":"https://api.vrchat.cloud/api/1/file/file_a/3/file",
+                     "userIcon":"","currentAvatarImageUrl":"https://api.vrchat.cloud/api/1/file/file_c/2/file"},
+                    {"id":"usr_b","currentAvatarImageUrl":"https://api.vrchat.cloud/api/1/file/file_b/5/file",
+                     "iconUrl":"","currentAvatarThumbnailImageUrl":""}]"#;
+    for chunk in json.chunks(7) {
+        scanner.feed(chunk, |e| reader.on_event(&e, &favorites, &mut online));
+    }
+    assert_eq!(icon_request(&online[0].icon).unwrap().api_path.as_deref(), Some("/image/file_a/3/128"));
+    assert_eq!(icon_request(&online[1].icon).unwrap().api_path.as_deref(), Some("/image/file_b/5/128"));
+}
+
+#[test]
+fn location_timer_tracks_first_observation_and_resets_on_travel() {
+    let mut old = None;
+    for (now, location, start) in [
+        (10, "offline", 0),
+        (20, "private", 20),
+        (60, "private", 20),
+        (70, "traveling", 0),
+        (80, "private", 80),
+        (90, "wrld_x:1", 90),
+        (160, "wrld_x:1", 90),
+        (180, "wrld_x:2", 180),
+        (200, "wrld_y:2", 200),
+        (250, "offline", 0),
+    ] {
+        let mut friend = OnlineFriend::default();
+        set_location(&mut friend, location);
+        friend.observe_location(old.as_ref(), now);
+        assert_eq!(friend.moved_at, start);
+        old = Some(friend);
+    }
+}
+
+#[test]
+fn game_only_reader_counts_every_entry_but_keeps_only_players() {
+    let mut favorites = Favorites::default();
+    for id in ["usr_a", "usr_b", "usr_c", "usr_d", "usr_e"] {
+        favorites.insert(id);
+    }
+    let mut online = heapless::Vec::new();
+    let mut reader = FriendsReader::in_game(10);
+    scan(r#"[{"id":"usr_a","location":"offline","platform":"web"},
+             {"id":"usr_b","location":"","platform":"android"},
+             {"id":"usr_c","location":"private"},
+             {"id":"usr_d","location":"traveling"},
+             {"id":"usr_e","platform":"android","location":"wrld_x:1"}]"#,
+         |e| reader.on_event(e, &favorites, &mut online));
+    assert_eq!(reader.entries, 5);
+    assert_eq!(online.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["usr_c", "usr_d", "usr_e"]);
+    for f in &mut online { f.stale = true; }
+    let mut reader = FriendsReader::in_game(20);
+    scan(r#"[{"id":"usr_c","location":"offline"},{"id":"usr_e","location":"wrld_x:1"}]"#,
+         |e| reader.on_event(e, &favorites, &mut online));
+    online.retain(|f| !f.stale);
+    assert_eq!(online.len(), 1);
+    assert_eq!(online[0].id.as_str(), "usr_e");
+}
+
+#[test]
+fn pipeline_only_keeps_people_still_in_game() {
+    let mut base = OnlineFriend::default();
+    set_location(&mut base, "wrld_y:1");
+    let (k, ev) = event_of(r#"{"type":"friend-online","content":"{\"userId\":\"usr_a\",\"platform\":\"web\",\"location\":\"offline\"}"}"#);
+    assert!(!ev.merged(k, None).in_game);
+    for kind in [EventKind::Active, EventKind::Offline, EventKind::Location] {
+        assert!(!ev.merged(kind, Some(&base)).in_game);
+    }
+    let (k, ev) = event_of(r#"{"type":"friend-online","content":"{\"userId\":\"usr_a\",\"platform\":\"android\",\"location\":\"private\"}"}"#);
+    assert!(ev.merged(k, None).in_game);
+}
+
+#[test]
+fn login_notice_waits_for_avatar_without_blocking_cached_friends() {
+    let friend = |id: &str, icon: &str| OnlineFriend {
+        id: id.try_into().unwrap(), icon: icon.try_into().unwrap(), online_at: 10, in_game: true, ..Default::default()
+    };
+    let mut friends = [
+        friend("usr_a", ""),
+        friend("usr_b", "https://api.vrchat.cloud/api/1/file/file_b/2/file"),
+    ];
+    let mut queue = heapless::Vec::new();
+    for f in &friends { queue.push(f.id.clone()).unwrap(); }
+    assert_eq!(take_ready_notice(&mut queue, &friends, 11, |_| None), None);
+    assert_eq!(queue.len(), 2);
+    assert_eq!(take_ready_notice(&mut queue, &friends, 12, |_| Some(3)), Some((friends[1].id.clone(), 3)));
+    friends[0].icon = "https://api.vrchat.cloud/api/1/file/file_a/1/file".try_into().unwrap();
+    assert_eq!(take_ready_notice(&mut queue, &friends, 13, |_| None), None);
+    assert_eq!(take_ready_notice(&mut queue, &friends, 14, |_| Some(0)), Some((friends[0].id.clone(), 0)));
+    assert!(queue.is_empty());
+    for f in &friends { queue.push(f.id.clone()).unwrap(); }
+    assert_eq!(take_ready_notice(&mut queue, &friends[..1], 15, |_| None), None);
+    assert_eq!(queue.len(), 1);
+    assert_eq!(take_ready_notice(&mut queue, &friends, 70, |_| Some(2)), None);
+    assert!(queue.is_empty());
 }

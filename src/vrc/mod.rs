@@ -8,6 +8,8 @@
 //! - `api`: 応答の解釈、要求の組み立て (純粋、ホストでテストする)
 //! - `screen`: 画面 (純粋、ホストで見本の画像を作る)
 //! - `design`: 常時表示版の画面 (アイコン付き、3 案)
+//! - `layouts`: 次の画面の案 (居場所と人数、移ってからの時間、ログイン通知)
+//! - `clean`: `vrc_friends` の画面 (3×2 の 6 人、各マスの地にワールドの絵)
 //! - `store`: フラッシュに置くログインとアイコンの形 (`flash_store` が読み書きする、ファームだけ)
 //! - `ws` / `pipeline`: WebSocket と、そこに届くフレンドのお知らせ
 //! - `png`: アイコンの PNG を少しずつ読んで縮める
@@ -22,9 +24,11 @@ pub fn tls_verify() -> reqwless::client::TlsVerify<'static> {
 }
 
 pub mod api;
+pub mod clean;
 pub mod design;
 pub mod flash_store;
 pub mod json_scan;
+pub mod layouts;
 pub mod pipeline;
 pub mod png;
 pub mod screen;

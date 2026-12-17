@@ -15,7 +15,7 @@ use heapless::String;
 
 use crate::vrc::api::UserStatus;
 use crate::vrc::screen::{Frame, HEIGHT, WIDTH, rgb};
-use crate::font::shinonome;
+use crate::font::noto;
 
 // ============================================================
 // 色
@@ -62,7 +62,7 @@ pub struct IconRef<'a> {
 }
 
 /// 1 人分
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Card<'a> {
     pub name: &'a str,
     pub status: UserStatus,
@@ -73,6 +73,18 @@ pub struct Card<'a> {
     /// 一言 (statusDescription)。空なら出さない
     pub note: &'a str,
     pub icon: Option<IconRef<'a>>,
+    /// 同じインスタンスかを比べる鍵 (0 = 分からない / プライベート / Web)
+    pub instance: u32,
+    /// インスタンスの人数と定員 (`GET /instances/…`、取れていなければ None)
+    pub users: Option<(u16, u16)>,
+    /// 今の場所を最初に確認してからの分 (移動中や Web だけなら None)
+    pub since_min: Option<u16>,
+    /// 自分と同じインスタンスにいる
+    pub with_me: bool,
+    /// ログインしたばかり (目印を付ける)
+    pub fresh: bool,
+    /// ワールドのサムネイル (正方形に切り抜いたもの、取れていなければ None)
+    pub world_icon: Option<IconRef<'a>>,
 }
 
 /// 接続の状態 (見出しの右端)
@@ -127,12 +139,12 @@ fn text(f: &mut Frame<'_>, s: &str, x: i32, y: i32, right: i32, c: u16) -> i32 {
     f.text(s, x, y, right, c)
 }
 
-fn text_width(s: &str) -> i32 {
-    shinonome::text_width(s) as i32
+pub(crate) fn text_width(s: &str) -> i32 {
+    noto::BODY.text_width(s)
 }
 
 /// 幅に収まらなければ末尾を「…」にした文字列
-fn fit<const N: usize>(s: &str, width: i32) -> String<N> {
+pub(crate) fn fit<const N: usize>(s: &str, width: i32) -> String<N> {
     let mut out: String<N> = String::new();
     if text_width(s) <= width {
         let _ = out.push_str(s);
@@ -141,7 +153,7 @@ fn fit<const N: usize>(s: &str, width: i32) -> String<N> {
     let ell = text_width("…");
     let mut w = 0;
     for ch in s.chars() {
-        let a = i32::from(shinonome::advance_of(ch));
+        let a = noto::BODY.advance(ch);
         if w + a + ell > width {
             break;
         }
@@ -155,14 +167,14 @@ fn fit<const N: usize>(s: &str, width: i32) -> String<N> {
 }
 
 /// 中央揃え
-fn text_center(f: &mut Frame<'_>, s: &str, cx: i32, y: i32, width: i32, c: u16) {
+pub(crate) fn text_center(f: &mut Frame<'_>, s: &str, cx: i32, y: i32, width: i32, c: u16) {
     let t: String<96> = fit(s, width);
     let w = text_width(&t);
     text(f, &t, cx - w / 2, y, cx + width / 2 + 1, c);
 }
 
 /// アイコンの (u, v) (0..size、16 倍の固定小数) 付近を箱フィルタで読む
-fn sample(icon: &IconRef<'_>, x0: u32, y0: u32, x1: u32, y1: u32) -> u16 {
+pub(crate) fn sample(icon: &IconRef<'_>, x0: u32, y0: u32, x1: u32, y1: u32) -> u16 {
     let size = u32::from(icon.size);
     let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
     let ys = (y0 >> 4).min(size - 1);
@@ -208,7 +220,15 @@ pub fn avatar(f: &mut Frame<'_>, x: i32, y: i32, d: i32, card: &Card<'_>, ring: 
                 let ox = (px - ring_w).max(0) as u32;
                 let oy = (py - ring_w).max(0) as u32;
                 let c = sample(&icon, ox * size16 / ix, oy * size16 / ix, (ox + 1) * size16 / ix, (oy + 1) * size16 / ix);
-                if hollow { blend(BG, c, 20) } else { c }
+                if card.status == UserStatus::Offline {
+                    blend(BG, gray565(c), 16)
+                } else if hollow {
+                    blend(BG, c, 20)
+                } else {
+                    c
+                }
+            } else if card.status == UserStatus::Offline {
+                blend(BG, gray565(fallback), 20)
             } else {
                 fallback
             };
@@ -229,15 +249,24 @@ pub fn avatar(f: &mut Frame<'_>, x: i32, y: i32, d: i32, card: &Card<'_>, ring: 
     }
 }
 
+/// 白黒にする (オフラインの人のアイコン)
+pub fn gray565(c: u16) -> u16 {
+    let r = u32::from((c >> 11) & 31) * 2;
+    let g = u32::from((c >> 5) & 63);
+    let b = u32::from(c & 31) * 2;
+    let l = ((r * 77 + g * 150 + b * 29) >> 8).min(63) as u16;
+    ((l >> 1) << 11) | (l << 5) | (l >> 1)
+}
+
 /// 名前から決まる色 (アイコンが無い人の丸)
-fn initial_color(name: &str) -> u16 {
+pub(crate) fn initial_color(name: &str) -> u16 {
     let h = name.bytes().fold(2166136261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16777619));
     let hues = [rgb(40, 20, 50), rgb(14, 30, 52), rgb(12, 40, 30), rgb(50, 30, 12), rgb(46, 16, 26), rgb(24, 24, 44)];
     hues[(h % hues.len() as u32) as usize]
 }
 
 /// 小さな丸 (状態の点)
-fn dot(f: &mut Frame<'_>, cx: i32, cy: i32, r: i32, c: u16) {
+pub(crate) fn dot(f: &mut Frame<'_>, cx: i32, cy: i32, r: i32, c: u16) {
     for y in -r..=r {
         for x in -r..=r {
             let d = x * x + y * y;

@@ -9,3 +9,9 @@
 # Local Matter probe dependencies, device backups, and private configuration.
 /.local/
 /experiments/pico2w-matter-probe/probe.local.toml
+
+# VRChat session on standalone boards
+[Vv][Rr][Cc][Aa][Uu][Tt][Hh].[Bb][Ii][Nn]
+
+# Local VRChat image cache
+[Vv][Rr][Cc][Ii][Mm][Gg].[Bb][Ii][Nn]

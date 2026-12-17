@@ -1,6 +1,6 @@
 //! `vrc_probe` の画面 (400×96、RGB565)。純粋なのでホストで描いて見本の画像を作れる (tools/ticker-tests の vrc_tests)
 //!
-//! 文字はすべて東雲 14 px (半角 7 px / 全角 14 px)。表示名にある東雲に無い字 (絵文字など) は □ になる。
+//! 文字は Noto Sans CJK JP 14 px のアンチエイリアス ([`crate::font::noto::BODY`])。収録外の字 (絵文字など) は □ になる。
 
 use core::fmt::Write as _;
 
@@ -8,7 +8,7 @@ use heapless::String;
 use qrcodegen_no_heap::{QrCode, QrCodeEcc, Version};
 
 use super::api::{DeviceCode, Favorites, OnlineFriend, UserStatus};
-use crate::font::shinonome;
+use crate::font::noto;
 
 pub const WIDTH: i32 = 400;
 pub const HEIGHT: i32 = 96;
@@ -51,10 +51,33 @@ impl Frame<'_> {
         }
     }
 
-    /// 東雲 14 px。`right` で切る。戻り値は描いた後の x
-    pub fn text(&mut self, text: &str, x: i32, y: i32, right: i32, c: u16) -> i32 {
-        shinonome::draw_text(text, x, y, right, |px, py| self.put(px, py, c))
+    /// `(x, y)` の画素に色 `c` をアルファ `a` (0..=255) で重ねる
+    pub fn mix(&mut self, x: i32, y: i32, c: u16, a: u8) {
+        if !(0..WIDTH).contains(&x) || !(0..HEIGHT).contains(&y) {
+            return;
+        }
+        let i = (y * WIDTH + x) as usize;
+        if let Some(p) = self.0.get_mut(i) {
+            *p = mix565(*p, c, a);
+        }
     }
+
+    /// Noto Sans CJK JP 14 px (アンチエイリアス)。`y` は行の上端 (行の高さ 14 px、ベースラインは 12 px 下)。
+    /// `right` で切る。戻り値は描いた後の x
+    pub fn text(&mut self, text: &str, x: i32, y: i32, right: i32, c: u16) -> i32 {
+        noto::BODY.draw_text(text, x, y, right, |px, py, a| self.mix(px, py, c, a))
+    }
+}
+
+/// RGB565 の `dst` に `src` をアルファ `a` (0..=255) で重ねる
+pub fn mix565(dst: u16, src: u16, a: u8) -> u16 {
+    if a == 255 {
+        return src;
+    }
+    let a = u32::from(a);
+    let ch = |c: u16, shift: u32, mask: u32| (u32::from(c) >> shift) & mask;
+    let m = |shift: u32, mask: u32| ((ch(src, shift, mask) * a + ch(dst, shift, mask) * (255 - a) + 127) / 255) & mask;
+    ((m(11, 0x1f) << 11) | (m(5, 0x3f) << 5) | m(0, 0x1f)) as u16
 }
 
 pub fn status_color(status: UserStatus) -> u16 {
