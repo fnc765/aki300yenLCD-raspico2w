@@ -4454,10 +4454,18 @@
 
 	(wire
 		(pts
-			(xy 181.61 43.18) (xy 195.58 43.18)
+			(xy 181.61 43.18) (xy 186.69 43.18)
 		)
 		(stroke (width 0) (type solid))
 		(uuid "f8bcc9d2-1eeb-4332-ba75-f1d62e86631e")
+	)
+
+	(wire
+		(pts
+			(xy 186.69 43.18) (xy 195.58 43.18)
+		)
+		(stroke (width 0) (type solid))
+		(uuid "127c5dfe-32c8-4777-9756-a5dcb5e71526")
 	)
 
 	(wire
@@ -4478,10 +4486,18 @@
 
 	(wire
 		(pts
-			(xy 203.2 43.18) (xy 238.76 43.18)
+			(xy 203.2 43.18) (xy 217.17 43.18)
 		)
 		(stroke (width 0) (type solid))
 		(uuid "3126060d-3280-48dd-8b2d-803fed1bf326")
+	)
+
+	(wire
+		(pts
+			(xy 217.17 43.18) (xy 238.76 43.18)
+		)
+		(stroke (width 0) (type solid))
+		(uuid "5f157961-cc5a-488b-a185-351b0a2facb3")
 	)
 
 	(wire
