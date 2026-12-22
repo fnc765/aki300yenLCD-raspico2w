@@ -1,7 +1,7 @@
 //! SD カードの IMAGE.BMP と IMAGE2.BMP を交互に表示する。
 //!
 //! SD は基板配線に合わせた GPIO SPI（CS=GP26, CMD=GP27, CLK=GP28,
-//! DAT0=GP0）。FAT ボリュームのルートにある非圧縮 24-bit BMP を読む。
+//! DAT0=GP0 / S12 以降 GP19）。FAT ボリュームのルートにある非圧縮 24-bit BMP を読む。
 //! 次の BMP を `lcd::display` のバックバッファ (表示領域 400×96 のみ) へ先読みし、
 //! 走査を続けたまま垂直ブランキングで切り替える (`Display::present`)。
 
@@ -29,8 +29,9 @@ use embedded_sdmmc::{
     Block, BlockCount, BlockDevice, BlockIdx, Error as FsError, File, Mode, SdCard, SdCardError,
     TimeSource, Timestamp, VolumeIdx, VolumeManager,
 };
-use pico2w_300yen_lcd::lcd::display::{BACK_BLACK, BACK_WIDTH, BackBuffer, Display, DisplayPins, FrameIrqHandler};
+use pico2w_300yen_lcd::lcd::display::{BACK_BLACK, BACK_WIDTH, BackBuffer, Display, FrameIrqHandler};
 use pico2w_300yen_lcd::lcd::framebuffer::ACTIVE_HEIGHT;
+use pico2w_300yen_lcd::sdcard::SdMisoPin;
 use pico2w_300yen_lcd::ui::color::rgb;
 use pico2w_300yen_lcd::lcd::timing::H_ACTIVE;
 use pico2w_300yen_lcd::usb_reset::build_usb_device;
@@ -53,8 +54,7 @@ async fn usb_task(mut device: UsbDevice<'static, UsbDriver<'static, USB>>) -> ! 
 const SLIDES: [&str; 2] = ["IMAGE.BMP", "IMAGE2.BMP"];
 const SLIDE_SECONDS: u64 = 10;
 
-// SD の SPI 配線は KiCad 基板の SD_DAT0/SD_CS/SD_CMD/SD_CLK と Pico 2W の
-// パッド 1/31/32/34 を参照。ハードウェア SPI のピン組み合わせではない。
+// SD_DAT0 は基板別。CS/CMD/CLK は共通で Pico 2 W のパッド 31/32/34。
 struct BitBangSd {
     miso: Input<'static>,
     cs: Output<'static>,
@@ -65,7 +65,7 @@ struct BitBangSd {
 
 impl BitBangSd {
     fn new(
-        miso: Peri<'static, PIN_0>,
+        miso: Peri<'static, SdMisoPin>,
         cs: Peri<'static, PIN_26>,
         mosi: Peri<'static, PIN_27>,
         clk: Peri<'static, PIN_28>,
@@ -255,7 +255,7 @@ type SdFile<'a> = File<'a, ReadOnlyVolumeDevice, FixedTime, 4, 4, 1>;
 type SdVolumeManager = VolumeManager<ReadOnlyVolumeDevice, FixedTime>;
 
 fn init_sd(
-    miso: Peri<'static, PIN_0>,
+    miso: Peri<'static, SdMisoPin>,
     cs: Peri<'static, PIN_26>,
     mosi: Peri<'static, PIN_27>,
     clk: Peri<'static, PIN_28>,
@@ -400,36 +400,10 @@ async fn draw_bmp(
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
-    let volume_mgr = init_sd(p.PIN_0, p.PIN_26, p.PIN_27, p.PIN_28);
+    let sd_miso = pico2w_300yen_lcd::sd_miso_pin!(p);
+    let volume_mgr = init_sd(sd_miso, p.PIN_26, p.PIN_27, p.PIN_28);
 
-    let mut display = Display::new(DisplayPins {
-        pio0: p.PIO0,
-        pin2: p.PIN_2,
-        pin3: p.PIN_3,
-        pin4: p.PIN_4,
-        pin5: p.PIN_5,
-        pin6: p.PIN_6,
-        pin7: p.PIN_7,
-        pin8: p.PIN_8,
-        pin9: p.PIN_9,
-        pin10: p.PIN_10,
-        pin11: p.PIN_11,
-        pin12: p.PIN_12,
-        pin13: p.PIN_13,
-        pin14: p.PIN_14,
-        pin15: p.PIN_15,
-        pin16: p.PIN_16,
-        pin17: p.PIN_17,
-        pin18: p.PIN_18,
-        pin19: p.PIN_19,
-        pin20: p.PIN_20,
-        pin21: p.PIN_21,
-        pin22: p.PIN_22,
-        dma_ch0: p.DMA_CH0,
-        dma_ch1: p.DMA_CH1,
-        dma_ch2: p.DMA_CH2,
-        dma_ch3: p.DMA_CH3,
-    });
+    let mut display = Display::new(pico2w_300yen_lcd::display_pins!(p));
 
     // 最初の BMP (または エラー表示) をバックバッファに描いてから走査を開始する。
     match &volume_mgr {

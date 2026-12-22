@@ -91,8 +91,8 @@ default = []
 tbyb = []
 # テスト用: ota_selftest が explicit_buy を呼ばない (ウォッチドッグで旧イメージへ戻る)。
 skip-buy = []
-# S12 以降の基板 (KiCad の S12〜S18): SD の DAT0 (MISO) が GP0 → GP19、LCD は RGB565 (B0 / R0 を
-# 配線しない) で GP7 はボタン。LCD の PIO は GP7 と GP19 を受け取らない。いまは vrc_probe だけが対応。
+# S12 以降 (S18 を含む) の共通 LCD ドライバと SD の配線。
+# GP7 はボタン、GP19 は SD DAT0。旧配線専用の実験用 bin は README.md を参照。
 board-s12 = []
 # Optional TX on GP0 instead of I2C0, in addition to USB CDC.
 vrc-uart = ["board-s12"]

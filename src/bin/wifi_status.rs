@@ -1,7 +1,7 @@
 //! Wi-Fi ステータス表示: SD カードの `wifi.txt` で Wi-Fi に接続し、
 //! 周辺 AP の RSSI を 400×96 LCD に棒グラフで表示する。
 //!
-//! - SD (GPIO SPI: CS=GP26, CMD=GP27, CLK=GP28, DAT0=GP0) のルートにある
+//! - SD (GPIO SPI: CS=GP26, CMD=GP27, CLK=GP28, DAT0=GP0 / S12 以降 GP19) のルートにある
 //!   `WIFI.TXT` (1 行目 SSID、2 行目パスワード) を読む。
 //! - CYW43439 (PWR=GP23, CS=GP25, DIO=GP24, CLK=GP29) を PIO1 SM0 + DMA CH4 で
 //!   駆動し、embassy-net の DHCP で IP を取得する (立ち上げは `wifi::start`、`wifi_ota` と共用)。
@@ -28,7 +28,7 @@ use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyle, Rectangle};
 use embedded_graphics::text::{Baseline, Text};
 use heapless::{String, Vec};
-use pico2w_300yen_lcd::lcd::display::{BackBuffer, Display, DisplayPins, FrameIrqHandler};
+use pico2w_300yen_lcd::lcd::display::{BackBuffer, Display, FrameIrqHandler};
 use pico2w_300yen_lcd::lcd::display::BACK_BLACK;
 use pico2w_300yen_lcd::lcd::timing::H_ACTIVE;
 use pico2w_300yen_lcd::sdcard::init_sd;
@@ -177,7 +177,8 @@ async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
 
     // --- SD カードから wifi.txt を読む (GPIO SPI は同期処理なので走査開始前に済ませる) ---
-    let credentials = match init_sd(p.PIN_0, p.PIN_26, p.PIN_27, p.PIN_28) {
+    let sd_miso = pico2w_300yen_lcd::sd_miso_pin!(p);
+    let credentials = match init_sd(sd_miso, p.PIN_26, p.PIN_27, p.PIN_28) {
         Ok(volume_mgr) => read_credentials(&volume_mgr),
         Err(message) => Err(message),
     };
@@ -187,34 +188,7 @@ async fn main(spawner: Spawner) {
     }
 
     // --- 初期画面をバックバッファに描いてから LCD 走査を開始 ---
-    let mut display = Display::new(DisplayPins {
-        pio0: p.PIO0,
-        pin2: p.PIN_2,
-        pin3: p.PIN_3,
-        pin4: p.PIN_4,
-        pin5: p.PIN_5,
-        pin6: p.PIN_6,
-        pin7: p.PIN_7,
-        pin8: p.PIN_8,
-        pin9: p.PIN_9,
-        pin10: p.PIN_10,
-        pin11: p.PIN_11,
-        pin12: p.PIN_12,
-        pin13: p.PIN_13,
-        pin14: p.PIN_14,
-        pin15: p.PIN_15,
-        pin16: p.PIN_16,
-        pin17: p.PIN_17,
-        pin18: p.PIN_18,
-        pin19: p.PIN_19,
-        pin20: p.PIN_20,
-        pin21: p.PIN_21,
-        pin22: p.PIN_22,
-        dma_ch0: p.DMA_CH0,
-        dma_ch1: p.DMA_CH1,
-        dma_ch2: p.DMA_CH2,
-        dma_ch3: p.DMA_CH3,
-    });
+    let mut display = Display::new(pico2w_300yen_lcd::display_pins!(p));
     {
         let mut status: String<64> = String::new();
         match &credentials {

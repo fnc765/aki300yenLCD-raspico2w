@@ -120,6 +120,16 @@ jobs:
         working-directory: tools/ticker-tests
         run: cargo test --release -- --nocapture
 
+      # Check the alternate pin mapping without emitting S12/S18 executables into
+      # the directory used to collect the default board's release images.
+      - name: Check S12 and later boards (including S18)
+        if: inputs.bin == ''
+        run: |
+          cargo check --locked --release --features board-s12 \
+            --bin ticker --bin wifi_ota --bin wifi_status --bin sd_bmp_viewer \
+            --bin ota_selftest --bin vrc_probe --bin vrc_friends
+          cargo check --locked --release --features board-s12,tbyb --bin ticker --bin wifi_ota
+
       - name: cargo build --release
         env:
           BIN: ${{ inputs.bin }}

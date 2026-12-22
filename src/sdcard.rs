@@ -2,7 +2,7 @@
 //!
 //! 0.5.0 から書き込みもできる (設定ページが `ticker.txt` の保存と写真の追加 / 削除に使う、docs/settings-server.md)。
 //! それまでは読み取り専用だった。
-//! 基板配線 (CS=GP26, CMD/MOSI=GP27, CLK=GP28, DAT0/MISO=GP0) は
+//! 基板配線 (CS=GP26, CMD/MOSI=GP27, CLK=GP28, DAT0/MISO は [`SdMisoPin`]) は
 //! ハードウェア SPI のピン組み合わせではないため GPIO で SPI を生成する。
 //! `sd_bmp_viewer` と同じ実装を bin 間で共有できるよう切り出したもの。
 //!
