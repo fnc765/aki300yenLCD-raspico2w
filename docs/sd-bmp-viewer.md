@@ -35,12 +35,15 @@ python convert_image_to_bmp.py VRChat_2026-05-07_01-56-51.698_3840x2160.png IMAG
 
 生成した2つの BMP を SD カードのルートにコピーしてください。
 
-基板の SD 配線は `DAT0/MISO=GP0`、`CS=GP26`、`CMD/MOSI=GP27`、
-`CLK=GP28` です。LCD は GP2～GP22 を使用します。この組み合わせは
+SD の DAT0/MISO は既定で GP0、S12 以降（S18 を含む）は GP19 です。
+`CS=GP26`、`CMD/MOSI=GP27`、`CLK=GP28` は共通です。
+LCD は GP2〜GP22（S12 以降は GP7、GP19 を除く）を使用します。この組み合わせは
 ハードウェア SPI のピン割り当てではないため、サンプルは GPIO で SPI を生成します。
-GP0 はこのサンプルでは SD 用で、UART TX には使えません。
 
 ## ビルド
+
+以下のビルドと書き込みスクリプトは旧基板用です。S12 以降は
+[`--features board-s12` でビルドした ELF](../README.md#ビルド) を選びます。
 
 ```powershell
 cargo build --release --bin sd_bmp_viewer

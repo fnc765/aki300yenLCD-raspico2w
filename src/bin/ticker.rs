@@ -83,7 +83,7 @@ use pico2w_300yen_lcd::boot_policy::{
 };
 use pico2w_300yen_lcd::boot_trace::{self, ResetReason, Stage, Trace};
 use pico2w_300yen_lcd::image_def::{FIRMWARE_VERSION, IMAGE_DEF_MAJOR, IMAGE_DEF_MINOR, IMAGE_DEF_VERSION_WORD, TBYB};
-use pico2w_300yen_lcd::lcd::display::{BackBuffer, Display, DisplayPins, FrameIrqHandler};
+use pico2w_300yen_lcd::lcd::display::{BackBuffer, Display, FrameIrqHandler};
 use pico2w_300yen_lcd::ota::app::{
     self, BootStatus, BuyState, CheckMode, LinkManager, LinkUi, Net, NetBuffers, OtaPhase, OtaState, OtaUi, TcpState,
     Tone,
@@ -1885,7 +1885,7 @@ impl LinkUi for RecoveryLinkUi {
 /// 回復モードに渡すもの (main が `embassy_rp::init` の Peripherals から取り出す)
 struct RecoveryParts {
     display: Display,
-    sd_miso: Peri<'static, PIN_0>,
+    sd_miso: Peri<'static, sdcard::SdMisoPin>,
     sd_cs: Peri<'static, PIN_26>,
     sd_mosi: Peri<'static, PIN_27>,
     sd_clk: Peri<'static, PIN_28>,
@@ -1898,7 +1898,7 @@ struct RecoveryParts {
 
 /// SD の `wifi.txt` だけを、期限付きで読む (回復モードで data 区画に写しが無いとき)
 fn read_wifi_txt_only(
-    miso: Peri<'static, PIN_0>,
+    miso: Peri<'static, sdcard::SdMisoPin>,
     cs: Peri<'static, PIN_26>,
     mosi: Peri<'static, PIN_27>,
     clk: Peri<'static, PIN_28>,
@@ -1991,34 +1991,8 @@ async fn main(spawner: Spawner) {
 
     // --- LCD (走査はまだ始めない) ---
     supervisor::feed_init();
-    let mut display = Display::new(DisplayPins {
-        pio0: p.PIO0,
-        pin2: p.PIN_2,
-        pin3: p.PIN_3,
-        pin4: p.PIN_4,
-        pin5: p.PIN_5,
-        pin6: p.PIN_6,
-        pin7: p.PIN_7,
-        pin8: p.PIN_8,
-        pin9: p.PIN_9,
-        pin10: p.PIN_10,
-        pin11: p.PIN_11,
-        pin12: p.PIN_12,
-        pin13: p.PIN_13,
-        pin14: p.PIN_14,
-        pin15: p.PIN_15,
-        pin16: p.PIN_16,
-        pin17: p.PIN_17,
-        pin18: p.PIN_18,
-        pin19: p.PIN_19,
-        pin20: p.PIN_20,
-        pin21: p.PIN_21,
-        pin22: p.PIN_22,
-        dma_ch0: p.DMA_CH0,
-        dma_ch1: p.DMA_CH1,
-        dma_ch2: p.DMA_CH2,
-        dma_ch3: p.DMA_CH3,
-    });
+    let mut display = Display::new(pico2w_300yen_lcd::display_pins!(p));
+    let sd_miso = pico2w_300yen_lcd::sd_miso_pin!(p);
     let cyw43_pins = Cyw43Pins {
         pwr: p.PIN_23,
         cs: p.PIN_25,
@@ -2031,7 +2005,7 @@ async fn main(spawner: Spawner) {
         spawner
             .spawn(jobs_task(NetWork::Recovery(spawner, RecoveryParts {
                 display,
-                sd_miso: p.PIN_0,
+                sd_miso,
                 sd_cs: p.PIN_26,
                 sd_mosi: p.PIN_27,
                 sd_clk: p.PIN_28,
@@ -2058,7 +2032,7 @@ async fn main(spawner: Spawner) {
     let mut power_config = None;
     let mut power_status = PowerStatus::Disabled;
     let (config, config_note, credentials): (TickerConfig, String<80>, Result<WifiCredentials, &'static str>) =
-        match init_sd(p.PIN_0, p.PIN_26, p.PIN_27, p.PIN_28) {
+        match init_sd(sd_miso, p.PIN_26, p.PIN_27, p.PIN_28) {
             Ok(volume_mgr) => {
                 if provision::install_missing(&volume_mgr).is_err() {
                     defmt::warn!("private SD provisioning failed");

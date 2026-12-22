@@ -49,14 +49,14 @@ KiCad の S12 以降 (S16、S18 を含む) の基板は配線が違うので、`
 |---|---|---|
 | SD DAT0 (MISO) | GP0 | GP19 (Pico パッド 25) |
 | SD CS / CMD / CLK | GP26 / GP27 / GP28 | 同じ |
-| LCD | RGB666 (GP2〜GP19) | RGB565 (B5〜B1 = GP2〜GP6、G = GP8〜GP13、R5〜R1 = GP14〜GP18)。B0 / R0 は配線なし |
+| LCD | RGB666 (GP2〜GP19) | RGB565 (B5〜B1 = GP2〜GP6、G = GP8〜GP13、R5〜R1 = GP14〜GP18)。B0 / R0 は GPIO から駆動しない |
 | GP7 | LCD B0 | ボタン (`vrc_probe` は使わない) |
 | GP0 / GP1 | SD DAT0 / 空き | I2C0 (`vrc_probe` は使わない) |
 | NCLK / HSYNC / VSYNC | GP20 / GP21 / GP22 | 同じ |
 
 `board-s12` では LCD の PIO に GP7 と GP19 を渡さず、出力にもしません。走査ワードの形 (18 bit) は同じで、
-B0 と R0 の 2 bit はどこにも出ません。いまこの feature に対応しているのは `vrc_probe` と `vrc_friends` だけです
-(他の bin は `--features board-s12` ではビルドできない)。
+B0 と R0 の 2 bit は GPIO に出力しません。共通 LCD ドライバを使う他の対応 bin は
+[README のビルド手順](../README.md#ビルド) を参照してください。
 
 ## 試し方
 

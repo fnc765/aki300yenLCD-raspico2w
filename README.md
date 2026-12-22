@@ -39,7 +39,7 @@ PIO + DMA で駆動し、その表示を持ったファームウェアを **Wi-F
 | microSD | GPIO ビットバング SPI (基板配線がハード SPI のピン組ではないため) |
 | 電源 | LCD の ±13.8 V (VGON/VSS) と CCFL インバータが別途必要 ([hardware-connection.md](docs/hardware-connection.md)) |
 
-ピン割り当て:
+下表は S11 までの既定配線です。S12 以降（S18 を含む）のビルドでは `board-s12` を指定します。
 
 | 機能 | GPIO | リソース |
 |---|---|---|
@@ -50,6 +50,11 @@ PIO + DMA で駆動し、その表示を持ったファームウェアを **Wi-F
 | microSD DAT0(MISO) / CS / CMD(MOSI) / CLK | GP0 / GP26 / GP27 / GP28 | GPIO ビットバング |
 | CYW43439 PWR / DIO / CS / CLK | GP23 / GP24 / GP25 / GP29 (基板内配線) | PIO1 SM0、DMA CH4 |
 | USB | — | picotool 用 reset interface (`picotool load -f`) |
+
+`board-s12` では SD DAT0 が GP19 に移り、GP7 はボタン用です。
+LCD は GP2〜GP6、GP8〜GP13、GP14〜GP18 の 16 本（RGB565）を駆動します。
+PIO の走査ワードは両基板とも 18 bit で、S12 以降は GP7 と GP19 を PIO に渡しません。
+GP0 / GP1 は I2C0 用に残します（`vrc-uart` 指定時は GP0 が UART TX）。
 
 LCD のタイミング (H 合計 509 clk = 表示 400 + ブランキング 109、V 合計 113 行 = 表示 96 + 17、
 NCLK ≈ 3.45 MHz) は [datasheet-LTA042B010F.md](docs/datasheet-LTA042B010F.md) と `src/lcd/timing.rs` に、
@@ -169,6 +174,27 @@ cargo build --release --bin ticker --features tbyb     # OTA で配る (Release 
 (cd tools/ui-sim && cargo test --release && cargo run --release -- --scenario scenarios/default.json --out out/)
                                                         # 画面を PC で描いて out/*.png / *.gif に (docs/ui-sim.md)
 ```
+
+### S12 以降の基板（S18 を含む）
+
+対応する 7 本だけを選び、旧基板の ELF と出力先を分けます。
+
+```sh
+cargo build --locked --release --features board-s12 --target-dir target/s12 \
+  --bin ticker --bin wifi_ota --bin wifi_status --bin sd_bmp_viewer \
+  --bin ota_selftest --bin vrc_probe --bin vrc_friends
+cargo build --locked --release --features board-s12,tbyb --target-dir target/s12-tbyb \
+  --bin ticker --bin wifi_ota
+```
+
+`ticker` は通常起動時も回復モードで SD が必要なときも同じ配線を使います。
+`layer*`、`src/main.rs`、`ota_selftest_min` は旧配線用の実験コードです。S18 には書き込まないでください。
+
+**OTA 配信は基板別に分離されていません。** `board-s12` は配線だけを切り替えます。
+`ticker` と `wifi_ota` は両基板とも同じ Latest を参照するため、配信経路を分離するまで
+S12 以降のビルドは検証用とし、共通の Release に載せないでください。
+
+### 既定配線の配布物
 
 ELF から配布物を作るには picotool 2.x が必要です:
 

@@ -32,7 +32,7 @@ use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embassy_usb::UsbDevice;
 use embedded_io_async::Read;
 use heapless::{String, Vec};
-use pico2w_300yen_lcd::lcd::display::{Display, DisplayPins, FrameIrqHandler};
+use pico2w_300yen_lcd::lcd::display::{Display, FrameIrqHandler};
 use pico2w_300yen_lcd::ota::app::{Net, NetBuffers, TcpState};
 use pico2w_300yen_lcd::sdcard::init_sd;
 use pico2w_300yen_lcd::usb_reset::build_usb_device;
@@ -248,45 +248,13 @@ async fn main(spawner: Spawner) {
     unsafe { pico2w_300yen_lcd::heap::init(&mut *addr_of_mut!(HEAP_MEM)) };
 
     // SD の DAT0: S11 までの基板は GP0、S12 以降 (`--features board-s12`) は GP19
-    #[cfg(not(feature = "board-s12"))]
-    let sd_miso = p.PIN_0;
-    #[cfg(feature = "board-s12")]
-    let sd_miso = p.PIN_19;
+    let sd_miso = pico2w_300yen_lcd::sd_miso_pin!(p);
     let credentials = match init_sd(sd_miso, p.PIN_26, p.PIN_27, p.PIN_28) {
         Ok(volume_mgr) => read_credentials(&volume_mgr),
         Err(message) => Err(message),
     };
 
-    let mut display = Display::new(DisplayPins {
-        pio0: p.PIO0,
-        pin2: p.PIN_2,
-        pin3: p.PIN_3,
-        pin4: p.PIN_4,
-        pin5: p.PIN_5,
-        pin6: p.PIN_6,
-        #[cfg(not(feature = "board-s12"))]
-        pin7: p.PIN_7,
-        pin8: p.PIN_8,
-        pin9: p.PIN_9,
-        pin10: p.PIN_10,
-        pin11: p.PIN_11,
-        pin12: p.PIN_12,
-        pin13: p.PIN_13,
-        pin14: p.PIN_14,
-        pin15: p.PIN_15,
-        pin16: p.PIN_16,
-        pin17: p.PIN_17,
-        pin18: p.PIN_18,
-        #[cfg(not(feature = "board-s12"))]
-        pin19: p.PIN_19,
-        pin20: p.PIN_20,
-        pin21: p.PIN_21,
-        pin22: p.PIN_22,
-        dma_ch0: p.DMA_CH0,
-        dma_ch1: p.DMA_CH1,
-        dma_ch2: p.DMA_CH2,
-        dma_ch3: p.DMA_CH3,
-    });
+    let mut display = Display::new(pico2w_300yen_lcd::display_pins!(p));
     draw_message(&mut frame(&mut display), "VRChat 試作 (vrc_probe)", &["起動中…"], CYAN);
     display.start(Irqs);
 
