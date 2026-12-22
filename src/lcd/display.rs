@@ -476,6 +476,20 @@ impl Display {
         FRAME_COUNT.load(Ordering::Acquire)
     }
 
+    #[cfg(feature = "lcd-flicker-ram")]
+    /// Caller owns the display; no other present may run during this diagnostic.
+    pub fn front_fingerprint(&self) -> u32 {
+        // Safety: the unique display owner prevents CPU writes; DMA only reads.
+        let front = unsafe { &*addr_of!(FRONT) };
+        front.iter().fold(0x811c9dc5u32, |h, word| (h ^ word).wrapping_mul(0x01000193))
+    }
+
+    #[cfg(feature = "lcd-flicker-ram")]
+    pub fn scan_error_bits() -> u32 {
+        // CTRL_TRIG: AHB_ERROR / READ_ERROR / WRITE_ERROR, read-only diagnostics.
+        (0..4).fold(0, |bits, ch| bits | (pac::DMA.ch(ch).ctrl_trig().read().0 & 0xe0000000))
+    }
+
     /// 走査中の現在ライン (DMA は FIFO 8 ワード分だけ先行)
     pub fn current_line() -> usize {
         let table = addr_of!(SCAN_TABLE) as usize;
@@ -496,7 +510,20 @@ impl Display {
         };
         // DMA 未起動なのでフロントへの同期コピーは安全。
         copy_back_to_front(self.rotate_180);
-        start_scanout(pins, irqs);
+        start_scanout::<false>(pins, irqs);
+    }
+
+    /// One initial full-frame copy, then autonomous fixed-frame scanout.
+    /// The RAM-only diagnostic optionally resets both divider phases at enable.
+    /// This is an A/B experiment, not a claim of validated LCD signal timing.
+    #[cfg(feature = "lcd-flicker-ram")]
+    pub fn start_gray_test(
+        &mut self,
+        irqs: impl Binding<PIO0_IRQ_0, InterruptHandler<PIO0>> + Binding<DMA_IRQ_1, FrameIrqHandler>,
+    ) {
+        let pins = self.pins.take().expect("gray diagnostic must start once");
+        copy_back_to_front(self.rotate_180);
+        start_scanout::<{ cfg!(feature = "lcd-flicker-phase-reset") }>(pins, irqs);
     }
 
     /// バックバッファの内容を次の垂直ブランキングでフロントへ反映する。
@@ -520,6 +547,40 @@ impl Display {
             }
             misses += 1;
         }
+    }
+
+    /// USB-only diagnostic frames, already packed by `scripts/make-rgb444-test.py`.
+    ///
+    /// Bypass RGB565 expansion: otherwise R0/B0 would be reintroduced by bit
+    /// replication and a grounded-low-bit RGB444 test would be inaccurate.
+    /// The source may be in flash; only the copied SRAM pixels are read by DMA.
+    #[cfg(feature = "lcd-test-frames")]
+    pub async fn present_test_scan_words(&mut self, pixels: &[u8; BACK_SIZE * 4]) {
+        assert!(
+            self.is_running(),
+            "start the scan before presenting test data"
+        );
+        let mut misses = 0;
+        loop {
+            wait_frame_start().await;
+            if Self::current_line() < PRESENT_DEADLINE_LINE || misses >= PRESENT_MAX_MISSES {
+                break;
+            }
+            misses += 1;
+        }
+        // Safety: same exclusive Display ownership and vblank copy window as
+        // copy_back_to_front(). No additional framebuffer or DMA restart.
+        let front = unsafe { &mut *addr_of_mut!(FRONT) };
+        let borders = unsafe { &mut *addr_of_mut!(BORDERS) };
+        for y in 0..BACK_HEIGHT {
+            let src = &pixels[y * BACK_WIDTH * 4..(y + 1) * BACK_WIDTH * 4];
+            let dst = &mut front[y * BACK_WIDTH..(y + 1) * BACK_WIDTH];
+            for (d, c) in dst.iter_mut().zip(src.chunks_exact(4)) {
+                *d = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+            }
+            borders[y] = [dst[0], dst[BACK_WIDTH - 1]];
+        }
+        compiler_fence(Ordering::SeqCst);
     }
 }
 
@@ -566,7 +627,7 @@ fn copy_back_to_front(rotate_180: bool) {
 }
 
 /// PIO0 SM0/SM1 と DMA CH0〜CH3 を設定し、走査を開始する。
-fn start_scanout(
+fn start_scanout<const RESET_PHASE: bool>(
     pins: DisplayPins,
     irqs: impl Binding<PIO0_IRQ_0, InterruptHandler<PIO0>> + Binding<DMA_IRQ_1, FrameIrqHandler>,
 ) {
@@ -702,6 +763,11 @@ fn start_scanout(
     });
 
     common.apply_sm_batch(|batch| {
+        if RESET_PHASE {
+            // Restart both clock dividers in the same CTRL write as SM enable.
+            batch.restart(sm0);
+            batch.restart(sm1);
+        }
         batch.set_enable(sm0, true);
         batch.set_enable(sm1, true);
     });

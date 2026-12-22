@@ -194,6 +194,12 @@ cargo build --locked --release --features board-s12,tbyb --target-dir target/s12
 `ticker` と `wifi_ota` は両基板とも同じ Latest を参照するため、配信経路を分離するまで
 S12 以降のビルドは検証用とし、共通の Release に載せないでください。
 
+### LCD の USB 診断
+
+旧基板・S18 の両方で、[固定グレーの A/B 比較](docs/lcd-gray-diagnostic.md) と
+[階調・出力ピンの確認](docs/rgb444-test.md) ができます。
+診断は専用のビルドです。基板ごとに出力先を分け、OTA の配布物には含めません。
+
 ### 既定配線の配布物
 
 ELF から配布物を作るには picotool 2.x が必要です:

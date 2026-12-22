@@ -23,6 +23,7 @@ pub mod bmp;
 pub mod canvas;
 pub mod color;
 pub mod icons;
+pub mod lcd_gray;
 pub mod recovery;
 pub mod rotation;
 pub mod screen;

@@ -8,6 +8,42 @@ use crate::ui::icons;
 use crate::ui::{HEIGHT, PIXELS, WIDTH};
 
 #[test]
+fn lcd_gray_test_keeps_every_body_pixel_constant_and_labels_inside_bands() {
+    assert_eq!(crate::ui::lcd_gray::GRAY, 0x8410);
+    let mut previous = vec![0; PIXELS];
+    for phase_reset in [false, true] {
+        let mut pixels = vec![0; PIXELS];
+        crate::ui::lcd_gray::render(&mut pixels, phase_reset);
+        for y in 12..84 {
+            assert!(pixels[y * WIDTH..(y + 1) * WIDTH].iter().all(|&p| p == crate::ui::lcd_gray::GRAY));
+        }
+        let header = if phase_reset { "B PHASE RESET - GRAY HOLD" } else { "A BASELINE - GRAY HOLD" };
+        for (y, label) in [(1, header), (85, "400x96  NO UPDATES  NO SD/WIFI")] {
+            for (i, ch) in label.chars().enumerate() {
+                let x = 6 + i * 6;
+                let ink = (y..y + 10).any(|row| {
+                    let at = row * WIDTH + x;
+                    pixels[at..at + 6].contains(&color::palette::WHITE)
+                });
+                assert_eq!(ink, ch != ' ', "missing or unexpected glyph at {i} in {label}");
+            }
+        }
+        for (y0, y1) in [(0, 12), (84, 96)] {
+            assert!(pixels[y0 * WIDTH..y1 * WIDTH].contains(&color::palette::WHITE));
+            for y in y0..y1 {
+                assert_eq!(pixels[y * WIDTH], color::palette::BLACK);
+                assert_eq!(pixels[y * WIDTH + WIDTH - 1], color::palette::BLACK);
+            }
+        }
+        if phase_reset {
+            assert_ne!(&pixels[..12 * WIDTH], &previous[..12 * WIDTH]);
+            assert_eq!(&pixels[12 * WIDTH..], &previous[12 * WIDTH..]);
+        }
+        previous = pixels;
+    }
+}
+
+#[test]
 fn lcd_rotation_preserves_rectangular_geometry_and_pixel_conversion() {
     let src = [1u16, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     for rotate in [false, true] {

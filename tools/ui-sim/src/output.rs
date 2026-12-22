@@ -15,6 +15,27 @@ use crate::ui::{HEIGHT, PIXELS, WIDTH, background, slide};
 /// 画面 1 枚 (RGB565)
 pub type Frame = Vec<u16>;
 
+/// Exact fixed pixels used by the RAM-only diagnostic.
+pub fn render_lcd_gray(out: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    for (name, phase_reset) in [("gray-a", false), ("gray-b", true)] {
+        let mut pixels = vec![0; PIXELS];
+        crate::ui::lcd_gray::render(&mut pixels, phase_reset);
+        for scale in [1usize, 3] {
+            let mut rgb = Vec::with_capacity(PIXELS * scale * scale * 3);
+            for y in 0..HEIGHT * scale {
+                for x in 0..WIDTH * scale {
+                    let (r, g, b) = color::to_888(pixels[(y / scale) * WIDTH + x / scale]);
+                    rgb.extend_from_slice(&[r, g, b]);
+                }
+            }
+            let suffix = if scale == 1 { ".png" } else { "@3x.png" };
+            write_png(&out.join(format!("{name}{suffix}")), (WIDTH * scale) as u32, (HEIGHT * scale) as u32, &rgb)?;
+        }
+    }
+    Ok(())
+}
+
 /// BMP の読み込み。ファームウェアと同じく 512 バイトずつ `push` する (分割の境界の確認を兼ねる)。
 /// `rows_limit` 行 (ファイルの並び順) で止めると、読み込み途中の背景になる
 pub struct BmpLoader {

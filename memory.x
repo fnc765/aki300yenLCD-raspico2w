@@ -6,8 +6,12 @@
  * (パーティションテーブル無しで先頭に置く従来の使い方でもそのまま動く)
  */
 MEMORY {
-    FLASH : ORIGIN = 0x10000000, LENGTH = 1920K
-    RAM   : ORIGIN = 0x20000000, LENGTH = 512K
+    /* The RAM-only LCD diagnostic puts code/load data in the first 128K.
+     * Normal firmware has no __lcd_test_ram symbol and retains the XIP layout. */
+    FLASH : ORIGIN = DEFINED(__lcd_test_ram) ? 0x20000000 : 0x10000000,
+            LENGTH = DEFINED(__lcd_test_ram) ? 128K : 1920K
+    RAM   : ORIGIN = DEFINED(__lcd_test_ram) ? 0x20020000 : 0x20000000,
+            LENGTH = DEFINED(__lcd_test_ram) ? 384K : 512K
     SRAM4 : ORIGIN = 0x20080000, LENGTH = 4K
     SRAM5 : ORIGIN = 0x20081000, LENGTH = 4K
 }
