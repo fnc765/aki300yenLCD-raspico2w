@@ -94,6 +94,11 @@ skip-buy = []
 # S12 以降 (S18 を含む) の共通 LCD ドライバと SD の配線。
 # GP7 はボタン、GP19 は SD DAT0。旧配線専用の実験用 bin は README.md を参照。
 board-s12 = []
+# USB diagnostics only. The RGB565 alias selects S12+ wiring too.
+lcd-test-frames = []
+lcd-rgb565-pins = ["lcd-test-frames", "board-s12"]
+lcd-flicker-ram = []
+lcd-flicker-phase-reset = ["lcd-flicker-ram"]
 # Optional TX on GP0 instead of I2C0, in addition to USB CDC.
 vrc-uart = ["board-s12"]
 
@@ -183,6 +188,16 @@ path = "src/bin/ota_selftest_min.rs"
 [[bin]]
 name = "ticker"
 path = "src/bin/ticker.rs"
+
+[[bin]]
+name = "rgb444_compare"
+path = "src/bin/rgb444_compare.rs"
+required-features = ["lcd-test-frames"]
+
+[[bin]]
+name = "lcd_gray_test"
+path = "src/bin/lcd_gray_test.rs"
+required-features = ["lcd-flicker-ram"]
 
 [patch.crates-io]
 embedded-tls = { path = "vendor/embedded-tls" }

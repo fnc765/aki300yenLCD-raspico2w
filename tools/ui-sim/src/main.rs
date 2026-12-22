@@ -102,6 +102,7 @@ fn main() {
 fn run() -> Result<(), String> {
     let args = parse_args()?;
     match args.command.as_str() {
+        "lcd-gray" => output::render_lcd_gray(&args.out),
         "samples" => {
             let dir = if args.out == Path::new("out") { PathBuf::from("samples") } else { args.out.clone() };
             samples::write_all(&dir)
@@ -132,9 +133,17 @@ fn run() -> Result<(), String> {
             let name = args.name.clone().unwrap_or_else(|| "sheet".into());
             output::render_sheet(&sc, &base, &args.bgs, &args.out, &name)
         }
-        other => Err(format!("unknown command {other} (render / sheet / samples)")),
+        other => Err(format!("unknown command {other} (render / sheet / samples / lcd-gray)")),
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod lcd;
+#[cfg(test)]
+#[path = "../../../src/pins.rs"]
+mod pins;
+#[cfg(test)]
+mod s18_tests;

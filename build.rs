@@ -12,6 +12,10 @@ fn main() {
     println!("cargo:rustc-link-search={}", out.display());
     println!("cargo:rerun-if-changed=memory.x");
 
+    // Limit the SRAM layout to this executable even for multi-bin builds.
+    if env::var_os("CARGO_FEATURE_LCD_FLICKER_RAM").is_some() {
+        println!("cargo:rustc-link-arg-bin=lcd_gray_test=--defsym=__lcd_test_ram=1");
+    }
     println!("cargo:rustc-link-arg-bins=--nmagic");
     println!("cargo:rustc-link-arg-bins=-Tlink.x");
     println!("cargo:rustc-link-arg-bins=-Tdefmt.x");

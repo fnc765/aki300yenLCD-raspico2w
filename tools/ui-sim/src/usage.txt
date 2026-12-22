@@ -7,3 +7,5 @@ ui-sim — ticker の画面シミュレータ (docs/ui-sim.md)
       NAME.png: layouts (glass / dock / classic) x backgrounds, 2x. --bg gradient = built-in gradient
   ui-sim samples [--out samples/]
       regenerate the procedural sample BMPs
+  ui-sim lcd-gray [--out DIR]
+      fixed LCD diagnostic A/B: gray-a.png, gray-b.png and 3x previews

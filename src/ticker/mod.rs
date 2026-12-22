@@ -18,4 +18,6 @@ pub mod power;
 pub mod sntp;
 pub mod slideshow;
 pub mod sntp_net;
+#[cfg(feature = "lcd-flicker-ram")]
+pub mod usb_access;
 pub mod weather;

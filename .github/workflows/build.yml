@@ -180,7 +180,8 @@ jobs:
           for elf in "target/$TARGET/release"/*; do
             [ -f "$elf" ] && [ -x "$elf" ] || continue   # skip deps/, build/, *.d
             name="$(basename "$elf")"
-            case "$name" in *.*) continue ;; esac        # only extension-less executables
+            # Never collect USB diagnostics, even if a previous build left an ELF.
+            case "$name" in *.*|lcd_gray_test|rgb444_compare) continue ;; esac
             cp "$elf" "out/$name.elf"
             scripts/make-ota-image.sh "$elf" out
           done

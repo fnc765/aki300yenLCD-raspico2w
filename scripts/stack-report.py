@@ -26,6 +26,8 @@ UNREACHABLE_WITH_TLS_VERIFY_NONE = re.compile(
 
 ROOTS = [
     ("main task", r"embassy_main_task_inner_function0B5_$"),
+    # Small LCD diagnostics can inline main into Embassy's TaskStorage::poll.
+    ("main task (poll)", r"embassy_main_task_inner_function0E4poll"),
     ("jobs_task", r"jobs_task_task.*inner_function0E4poll"),
     ("render_task", r"___render_task_task.*inner_function0E4poll"),
     ("recovery_render_task", r"recovery_render_task_task.*inner_function0E4poll"),
