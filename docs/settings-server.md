@@ -32,17 +32,16 @@ LCD の見本 (ui-sim、`tools/ui-sim/scenarios/settings*.json`):
 | 地域: 都市の検索 (ブラウザが Open-Meteo の地名検索 API を直接呼ぶ。端末は通信しない)、地名、緯度、経度、UTC からの時差 | `place` `lat` `lon` `tz` | すぐ。緯度 / 経度が変わったら天気をすぐ取り直す |
 | 表示: 画面構成 (Glass / Dock / Classic)、画面の向き (通常 / 180度回転)、写真の切り替え間隔、状態 3 行の出し方、流れる文字の速さ | `layout` `rotate` `slide` `status` `scroll` | すぐ。デバイスを逆さに置く場合は「180度回転」を選ぶ。画面構成を変えたら写真を読み直す (写真の暗がりを構成ごとに焼き込むため) |
 | 電力表示 (0.6.3〜): 通常 / 大きく / 大きく＋グラフ＋電気代 / 直近24時間の電気代、グラフ期間 (1分 / 5分 / 30分 / 1時間 / 6時間 / 24時間)、電気代の単価 (円/kWh) | `power_display` `power_minutes` `power_price` | すぐ。起動中の履歴は表示・期間を変えても残る。再起動で消える。画面の見本はサンプル値で、実際の履歴は LCD に表示 ([ticker.md §1.4](ticker.md#14-電力を大きく表示する推移を見る-063)) |
-| 流れる文字: 「URL から取得」(既定、5 分ごと) か「この端末で決める」 | `message_url` / `message` | すぐ。`message=` があれば取得しない |
+| 流れる文字「好きなトピックのニュース」(既定)、「URL から取得」、「この端末で決める」 | `news` / `news_topics` / `message_url` / `message` | すぐ。固定文があれば外部取得を停止 |
 | 流れる文字に設定 URL とコードを入れる (0.5.1〜、既定 入れる) | `show_settings` (`1` / `0`) | すぐ (次のフレームで組み直す) |
 | 写真: SD の BMP の一覧 (サムネイル)、並べ替え、使う / 使わない、削除、追加 | `images` | すぐ (スライドショーが一覧を作り直す) |
 | 端末の状態 (読むだけ): 版、稼働時間、Wi-Fi (SSID / IP)、OTA の行、最後の確認、NTP / 天気 / 文字、スタックの最大使用量、前回のリセット理由、TBYB | — | 5 s ごとに更新 |
 | ボタン: 今すぐ更新を確認 / 再起動 / LCD にコードを表示 | — | — |
 
 - 再起動は **不要** (全部その場で反映する)。「再起動」ボタンは TBYB の buy 待ちの間は断る (buy していない版を再起動すると旧版に戻るため)。
-- **流れる文字は `message=` (新しいキー) にした**: 「この端末で決める」を選ぶと `ticker.txt` に `message=文字` の行を書き、
-  `message_url` からの取得を止める。URL に戻すと `message=` の行を消し、すぐ取得し直す。`message=` は **行末までそのまま**
-  (他のキーと違って `#` をコメントにしない)。512 バイトまで、改行は空白になる。
-  既定の `ticker/message.txt` (リポジトリ) を編集する運用もそのまま使える。
+- [ニュース](news-ticker.md) の検索語は 1 行 1 件。空欄で保存すると既定の 5 件に戻る。
+  「この端末で決める」では `message=` に 512 バイトまでの固定文を書く。ニュースか URL に戻すと固定文を消す。
+  `message` と `news_topics` は `#` も値の一部として保存する。
 - 写真の追加: ブラウザで写真を選ぶ → 400×96 の枠でドラッグ (位置) と拡大 (スライダー / ホイール / 2 本指) で切り抜く
   (時計 / 天気 / 帯の位置を重ねて確かめられる) → ブラウザが 24 bit の BMP (下から上、BGR、115,254 バイト) にして送る →
   端末が 512 B ずつ SD に書く。名前は元のファイル名から 8.3 形式 (英数字 8 文字 + `.BMP`) を作り、同じ名前があれば
@@ -63,10 +62,10 @@ LCD の見本 (ui-sim、`tools/ui-sim/scenarios/settings*.json`):
 |---|---|---|
 | `GET /` | 不要 | 設定ページ (gzip、`Content-Encoding: gzip`、CSP 付き) |
 | `GET /api/status` | 不要 | 端末の状態 (`version` `uptime_s` `ssid` `ip` `rssi` (常に null) `wifi` `ntp` `weather` `message_state` `ota` `ota_tone` `ident` `tbyb` `stack_used` `stack_total` `last_reset` `layout` `weather_now` `last_ota_check_s` `ota_checks` `pending`) |
-| `GET /api/settings` | 不要 | 今の設定 (`place` `lat` `lon` `tz_offset_secs` `layout` `rotate` `power_display` `power_minutes` `power_price` `slide` `status` `scroll` `show_settings` (0.5.1〜) `message_url` `local_message` `message` `images` `sd`) |
+| `GET /api/settings` | 不要 | 今の設定 (`place` `lat` `lon` `tz_offset_secs` `layout` `rotate` `power_display` `power_minutes` `power_price` `slide` `status` `scroll` `show_settings` (0.5.1〜) `news` `news_topics` `message_url` `local_message` `message` `images` `sd`) |
 | `GET /api/images` | 不要 | SD の BMP `{"files":[{"name","size"}],"order":[images= の名前],"max":16,"upload_size":115254}` |
 | `GET /img/NAME.BMP` | 不要 | SD の BMP をそのまま (`image/bmp`)。サムネイルはブラウザが縮める |
-| `POST /api/settings` | 要 | `application/x-www-form-urlencoded`。変えるキーだけ (`place` `lat` `lon` `tz` `layout` `rotate` `power_display` `power_minutes` `power_price` `slide` `status` `scroll` `message` `message_url` `images` `show_settings`)。`images=` / `message=` を空で送ると行を消す。値の規則は `ticker.txt` と同じ (`config::valid_value`)。4 kB まで |
+| `POST /api/settings` | 要 | `application/x-www-form-urlencoded`。変えるキーだけ (`place` `lat` `lon` `tz` `layout` `rotate` `power_display` `power_minutes` `power_price` `slide` `status` `scroll` `message` `news` `news_topics` `message_url` `images` `show_settings`)。`images=` / `message=` を空で送ると行を消す。値の規則は `ticker.txt` と同じ (`config::valid_value`)。4 kB まで |
 | `POST /api/images/delete` | 要 | `name=NAME.BMP`。`images=` にあれば外す |
 | `POST /api/upload?name=元の名前` | 要 | 本文は 400×96 の 24 bit BMP ちょうど 115,254 バイト (`application/octet-stream`)。応答 `{"ok":true,"name":"SD の名前"}` |
 | `POST /api/reboot` | 要 | 再起動 (buy 待ちなら 409) |

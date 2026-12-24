@@ -101,7 +101,7 @@ docs/               設計・手順・実機で得た知見 (下記リンク)
 
 | bin | 内容 |
 |---|---|
-| `ticker` | **Release の OTA イメージ (v0.3.0〜)**。NTP 時計 + Open-Meteo 天気 + `ticker/message.txt` の流れる文字 (東雲フォント 14 ドット) + OTA。v0.4.0〜 SD の BMP のスライドショーを背景に、ガラス風の板で重ね描き。設定は SD の `TICKER.TXT` ([ticker.md](docs/ticker.md))、v0.5.0〜 ブラウザの設定ページからも ([settings-server.md](docs/settings-server.md))。Release 用は `--features tbyb` |
+| `ticker` | **Release の OTA イメージ (v0.3.0〜)**。NTP 時計 + Open-Meteo 天気 + [ニュース](docs/news-ticker.md)・URL・固定文の流れる文字 (東雲フォント 14 ドット) + OTA。v0.4.0〜 SD の BMP のスライドショーを背景に、ガラス風の板で重ね描き。設定は SD の `TICKER.TXT` ([ticker.md](docs/ticker.md))、v0.5.0〜 ブラウザの設定ページからも ([settings-server.md](docs/settings-server.md))。Release 用は `--features tbyb` |
 | `wifi_ota` | OTA の最小構成 (v0.2.x の OTA イメージ)。`wifi_status` の表示 + GitHub Release からの自己更新。OTA / TBYB の本体は `src/ota/app.rs` で `ticker` と共用 |
 | `wifi_status` | SD の `WIFI.TXT` で Wi-Fi に接続し、周辺 AP の RSSI を LCD に表示 ([wifi-status.md](docs/wifi-status.md)) |
 | `vrc_probe` | VRChat のフレンド表示の試作。LCD の QR からスマホで VRChat にログインを承認し、お気に入りフレンドのオンライン一覧を 1 回だけ出してログアウト ([vrc-probe.md](docs/vrc-probe.md))。USB で書く試験用 (OTA 無し) |

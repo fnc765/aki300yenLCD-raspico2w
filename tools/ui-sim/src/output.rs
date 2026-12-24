@@ -130,6 +130,7 @@ pub fn render_frame(sc: &Scenario, bg: &[u16], bg_level: u8, layout: Layout, ext
     let mut px = vec![0u16; PIXELS];
     let mut canvas = Canvas::new(&mut px);
     let text = sc.scroll_text();
+    let (extra_secs, scroll_x) = if sc.news_fetching { (0, sc.start_scroll_x(&text)) } else { (extra_secs, scroll_x) };
     let mut view = sc.view(extra_secs, scroll_x, &text);
     let mut history = crate::power::PowerHistory::new();
     let mut trend = crate::power::PowerTrend::new();
@@ -211,7 +212,7 @@ fn write_animation(sc: &Scenario, base: &Path, mut bg: Frame, path: &Path) -> Re
     let frames = a.duration_ms / frame_ms;
     let text = sc.scroll_text();
     let (_, scroll_w) = layout.scroll_area(sc.status.expanded);
-    let mut next = match &sc.next_background {
+    let mut next = match sc.next_background.as_ref().filter(|_| !sc.news_fetching) {
         Some(p) => Some(BmpLoader::open(&resolve(base, p))?),
         None => None,
     };

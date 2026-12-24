@@ -6,6 +6,9 @@
 //! lon=139.7671
 //! tz=+9            # UTC からの時差 (時間。+9 / 9 / -5.5 / +05:30 の形も可)
 //! place=東京        # 天気の行の先頭に出す地名 (UTF-8、東雲フォントにある文字)
+//! news=1          # VRChat / 電子工作 / AI / アイマス / FF14 のニュース (既定 1)。0 なら message_url
+//! # 検索語は最大5件、各80バイト。空で既定に戻る。行末の # も値に含める。
+//! news_topics=VRChat|電子工作|AI|アイマス|FF14
 //! message_url=https://raw.githubusercontent.com/<owner>/<repo>/main/ticker/message.txt
 //! scroll=1         # スクロール速度 (px / フレーム、1〜8)
 //! slide=30         # 写真の切り替え間隔 (秒、0 で切り替えない。5〜3600)          (v0.4.0〜)
@@ -19,7 +22,7 @@
 //! sdfast=1         # 写真を読むときの SD の速さ 1 = 速い (読み誤りがあれば自動で 0 に戻す) / 0 = 起動時と同じ低速
 //! debug_crash=ota  # 試験用 (0.4.2〜): boot / ota / slideshow の場所でわざと panic する。既定は無し
 //! message=こんにちは  # 流れる文字をこの端末で決める (0.5.0〜)。行末までそのまま (# もコメントにしない)。
-//!                     # 空、または行が無ければ message_url から取得する
+//!                     # 空、または行が無ければ news=1 はニュース、news=0 は message_url から取得する
 //! show_settings=1  # 流れる文字に設定ページの URL とアクセスコードを入れる (0.5.1〜、既定 1)。0 で入れない
 //! ```
 //!
@@ -30,6 +33,7 @@
 //! TBYB の buy 待ち (OTA で届いたばかりの版) と回復モードでは無視する (回復モードは ticker.txt を読まない)。
 
 use heapless::String;
+use super::news::{Topics, DEFAULT_TOPICS, TOPICS_TEXT_MAX};
 use super::power::{self, PowerDisplay, HISTORY_RANGES};
 
 /// 地名の最大長 (バイト)
@@ -113,6 +117,9 @@ pub struct TickerConfig {
     pub local_message: bool,
     /// 流れる文字に設定ページの URL とアクセスコードを入れる (`show_settings=`、0.5.1〜、既定 true)
     pub show_settings: bool,
+    /// Pico-only RSS news; message= still takes precedence. news=0 uses message_url.
+    pub news: bool,
+    pub news_topics: String<TOPICS_TEXT_MAX>,
 }
 
 impl Default for TickerConfig {
@@ -141,6 +148,8 @@ impl Default for TickerConfig {
             debug_crash: DebugCrash::None,
             local_message: false,
             show_settings: true,
+            news: true,
+            news_topics: String::try_from(DEFAULT_TOPICS).unwrap(),
         }
     }
 }
@@ -170,6 +179,24 @@ impl TickerConfig {
                 let text = raw_value.trim();
                 config.local_message = !text.is_empty() && text.len() <= MESSAGE_MAX;
                 text.len() <= MESSAGE_MAX
+            } else if key.eq_ignore_ascii_case("news") {
+                match value {
+                    "0" => { config.news = false; true }
+                    "1" => { config.news = true; true }
+                    _ => false,
+                }
+            } else if key.eq_ignore_ascii_case("news_topics") {
+                // Search terms may contain #; it is part of the term, just as in message=.
+                let text = raw_value.trim();
+                if text.is_empty() {
+                    config.news_topics.clear();
+                    let _ = config.news_topics.push_str(DEFAULT_TOPICS);
+                    true
+                } else if Topics::parse(text).is_some() {
+                    config.news_topics.clear();
+                    let _ = config.news_topics.push_str(text);
+                    true
+                } else { false }
             } else if key.eq_ignore_ascii_case("lat") {
                 parse_f32(value).filter(|v| (-90.0..=90.0).contains(v)).map(|v| config.lat = v).is_some()
             } else if key.eq_ignore_ascii_case("lon") {
@@ -351,12 +378,15 @@ pub fn message_text(bytes: &[u8]) -> Option<&str> {
 
 /// 設定ページが送った 1 つの値が `ticker.txt` の規則で正しいか (0.5.0〜)。`key=value` の 1 行として
 /// [`TickerConfig::parse`] に読ませ、受け付けられたら正しい (規則を 2 か所に書かない)。
-/// 改行と、`message` 以外の `#` (コメントの始まりとして値が切れてしまう) は受け付けない。
+/// 改行と、`message` / `news_topics` 以外の `#` は受け付けない。
 pub fn valid_value(key: &str, value: &str) -> bool {
     if value.contains(['\n', '\r']) || key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return false;
     }
     let is_message = key.eq_ignore_ascii_case("message");
+    if key.eq_ignore_ascii_case("news_topics") {
+        return value.trim().is_empty() || Topics::parse(value.trim()).is_some();
+    }
     if !is_message && value.contains('#') {
         return false;
     }
@@ -386,7 +416,7 @@ pub enum RewriteError {
 ///
 /// - `key=value` の行のうち、キー (大文字小文字は区別しない) が `updates` にあるものだけを書き換える。
 ///   同じキーの行が複数あればすべて (読むときは最後の行が勝つので、1 つだけ直すと効かない)。
-///   キーの書き方、行頭の空白、値の後ろのコメント (`  # ...`、`message` 以外) は残す。
+///   キーの書き方、行頭の空白、値の後ろのコメント (`  # ...`、`message` / `news_topics` 以外) は残す。
 /// - `None` の更新はその行を消す。ファイルに無いキーは末尾に `key=value` を足す。
 /// - コメント行、空行、知らないキー、行の順番、改行の種類 (CRLF / LF)、先頭の BOM はそのまま。
 pub fn rewrite(old: &[u8], updates: &[Update<'_>], out: &mut [u8]) -> Result<usize, RewriteError> {
@@ -399,7 +429,7 @@ pub fn rewrite(old: &[u8], updates: &[Update<'_>], out: &mut [u8]) -> Result<usi
     };
     let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
     w.push(bom)?;
-    let mut seen = [false; 16];
+    let mut seen = [false; 18];
     let find = |key: &str| updates.iter().position(|(k, _)| k.eq_ignore_ascii_case(key.trim()));
     let mut rest = body;
     while !rest.is_empty() {
@@ -437,8 +467,9 @@ pub fn rewrite(old: &[u8], updates: &[Update<'_>], out: &mut [u8]) -> Result<usi
                 w.push(key.trim_end())?;
                 w.push("=")?;
                 w.push(new_value)?;
-                // 値の後ろのコメントは残す (message は行末まで値なので、コメントは無い)
+                // message と news_topics は # も値の一部。それ以外のコメントは残す。
                 if !key.trim().eq_ignore_ascii_case("message")
+                    && !key.trim().eq_ignore_ascii_case("news_topics")
                     && let Some(pos) = value.find('#')
                 {
                     let before = &value[..pos];

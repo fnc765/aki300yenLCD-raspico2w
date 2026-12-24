@@ -103,6 +103,8 @@ pub struct View<'a> {
     pub scroll: Line<'a>,
     /// 流れる文字の先頭の位置 (範囲の左端からの px、[`scroll::advance`])
     pub scroll_x: i32,
+    /// 取得中は流れる文字の位置に固定の案内を出す。
+    pub news_fetching: bool,
     pub status: StatusView<'a>,
     /// 状態 3 行の行 1 に出す設定ページの案内 (出す間だけ Some)
     pub banner: Option<Banner<'a>>,
@@ -641,6 +643,12 @@ fn ink_color(ink: Ink, text: Color) -> Color {
 /// 流れる文字を範囲 (x, y, w) に描く (東雲 14 px)。設定の部分があれば `width` ごとに並べて切れ目なく流し、
 /// 見えない部分は飛ばす (長い文字でも 1 フレームの手間を増やさない)。目立たせる間は設定の部分に薄い板を敷く
 fn draw_scroll(c: &mut Canvas, view: &View, x: i32, y: i32, w: i32, color: Color) {
+    if view.news_fetching {
+        const NOTICE: &str = "ニュース取得中…";
+        let width = shinonome::text_width(NOTICE) as i32;
+        c.jp(NOTICE, x + (w - width) / 2, y, rgb(255, 204, 128));
+        return;
+    }
     let line = &view.scroll;
     if line.is_empty() {
         return;

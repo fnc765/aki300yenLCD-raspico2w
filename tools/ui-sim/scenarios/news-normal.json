@@ -1,0 +1,13 @@
+{
+  "layout": "glass",
+  "message": "【VRChat】新着情報  / 配信元 (10/8)",
+  "status": {
+    "version": "v0.6.4",
+    "ident_head": "ticker v0.6.4",
+    "ident_rest": " USB",
+    "line1": "Wi-Fi ok | NTP ok | WX ok | MSG ok(news)",
+    "msg": "ok(news)",
+    "ota": "OTA: disabled"
+  },
+  "news_fetching": false
+}

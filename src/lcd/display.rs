@@ -256,6 +256,15 @@ impl BackBuffer {
     pub fn clear(&mut self, color: u16) {
         self.data.fill(color);
     }
+
+    /// Loan CPU drawing memory while its owner holds the display mutex.
+    /// DMA continues reading the separate FRONT and scan tables.
+    /// Redraw the entire back buffer before the next present after this loan.
+    pub fn scratch_bytes(&mut self) -> &mut [u8] {
+        // Safety: u16 has no invalid bit patterns or padding; the exclusive
+        // borrow prevents access to data until this byte slice is released.
+        unsafe { core::slice::from_raw_parts_mut(self.data.as_mut_ptr().cast(), BACK_SIZE * 2) }
+    }
 }
 
 impl Default for BackBuffer {
@@ -476,7 +485,6 @@ impl Display {
         FRAME_COUNT.load(Ordering::Acquire)
     }
 
-    #[cfg(feature = "lcd-flicker-ram")]
     /// Caller owns the display; no other present may run during this diagnostic.
     pub fn front_fingerprint(&self) -> u32 {
         // Safety: the unique display owner prevents CPU writes; DMA only reads.
@@ -484,7 +492,23 @@ impl Display {
         front.iter().fold(0x811c9dc5u32, |h, word| (h ^ word).wrapping_mul(0x01000193))
     }
 
-    #[cfg(feature = "lcd-flicker-ram")]
+    /// Check the pixels actually handed to DMA against the logical drawing buffer.
+    /// Call after present, before lending BACK. The Display borrow excludes writers.
+    pub fn front_matches_back(&self) -> bool {
+        // Safety: only this exclusively borrowed Display can write these buffers;
+        // DMA reads FRONT without modifying it.
+        let back = unsafe { &*core::ptr::addr_of!(BACK) };
+        let front = unsafe { &*core::ptr::addr_of!(FRONT) };
+        for y in 0..BACK_HEIGHT {
+            let row = back.row(crate::ui::rotation::source_row(y, BACK_HEIGHT, self.rotate_180));
+            for (x, &word) in front[y * BACK_WIDTH..(y + 1) * BACK_WIDTH].iter().enumerate() {
+                let src_x = if self.rotate_180 { BACK_WIDTH - 1 - x } else { x };
+                if word != scan_word(row[src_x]) { return false; }
+            }
+        }
+        true
+    }
+
     pub fn scan_error_bits() -> u32 {
         // CTRL_TRIG: AHB_ERROR / READ_ERROR / WRITE_ERROR, read-only diagnostics.
         (0..4).fold(0, |bits, ch| bits | (pac::DMA.ch(ch).ctrl_trig().read().0 & 0xe0000000))

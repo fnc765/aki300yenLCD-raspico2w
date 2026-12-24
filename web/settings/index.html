@@ -354,11 +354,19 @@ ul.results button span { color: var(--muted); font: 12px var(--mono); }
       </section>
 
       <section class="panel" id="panel-message">
-        <h2>流れる文字 <span class="key">message / message_url / show_settings</span></h2>
+        <h2>流れる文字 <span class="key">news / message / message_url</span></h2>
         <div class="stack">
           <div class="seg" role="radiogroup" aria-label="流れる文字の出どころ">
+            <label><input type="radio" name="msgmode" value="news" id="m-news">好きなトピックのニュース</label>
             <label><input type="radio" name="msgmode" value="url" id="m-url">URL から取得 (5 分ごと)</label>
             <label><input type="radio" name="msgmode" value="local" id="m-local">この端末で決める</label>
+          </div>
+          <div class="stack" id="wrap-news">
+            <label class="field">ニュースのトピック (1行に1件)
+              <textarea id="f-news_topics" rows="5" maxlength="450" spellcheck="false" aria-describedby="news-topics-hint c-news_topics" placeholder="VRChat&#10;電子工作&#10;AI&#10;アイマス&#10;FF14"></textarea>
+              <span class="count" id="c-news_topics">0 / 5 件</span>
+            </label>
+            <p class="hint" id="news-topics-hint">好きな検索語を最大5件、1件80バイトまで (日本語なら26文字ほど)。空欄で保存すると最初の5件に戻ります。各トピックの見出しを順番に流し、約5分ごとに更新します。取得中は最大10秒ほど、画面下部に「ニュース取得中…」と表示し、時計やスクロールを一時停止します。</p>
           </div>
           <label class="field" id="wrap-url">取得する URL (UTF-8 の文字ファイル、512 バイトまで)
             <input type="url" id="f-message_url" autocomplete="off" spellcheck="false">
@@ -581,20 +589,27 @@ async function readError(res) {
   return new ApiError(res.status, body.error || ('HTTP ' + res.status), body);
 }
 
+// During news/OTA work the single socket may be closing or not listening yet.
+// Retry read requests; a POST keeps its existing explicit response handling.
+async function readResponse(path, timeoutMs = 12000) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const res = await raw(path, {}, timeoutMs);
+      if (!res.ok) throw await readError(res);
+      return res;
+    } catch (e) {
+      if (attempt >= 2 || (!(e instanceof TypeError) && e.name !== 'AbortError')) throw e;
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+}
+
 function getJSON(path) {
-  return queued(async () => {
-    const res = await raw(path);
-    if (!res.ok) throw await readError(res);
-    return res.json();
-  });
+  return queued(async () => (await readResponse(path)).json());
 }
 
 function getBlob(path) {
-  return queued(async () => {
-    const res = await raw(path, {}, 30000);
-    if (!res.ok) throw await readError(res);
-    return res.blob();
-  });
+  return queued(async () => (await readResponse(path, 30000)).blob());
 }
 
 /** 状態を変える要求。コードが無い / 違うときは聞いてから 1 回だけ送り直す */
@@ -712,7 +727,9 @@ let files = [];      // SD の BMP [{name,size}]
 let photoState = []; // 並び [{name,size,use}]
 let photosLoaded = false;
 
-const FIELDS = ['place', 'lat', 'lon', 'tz', 'layout', 'rotate', 'power_display', 'power_minutes', 'power_price', 'slide', 'status', 'scroll', 'message', 'message_url', 'images', 'show_settings'];
+const FIELDS = ['place', 'lat', 'lon', 'tz', 'layout', 'rotate', 'power_display', 'power_minutes', 'power_price', 'slide', 'status', 'scroll', 'message', 'message_url', 'images', 'show_settings', 'news', 'news_topics'];
+const DEFAULT_TOPICS = 'VRChat|電子工作|AI|アイマス|FF14';
+function topicLines() { return $('f-news_topics').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean); }
 
 function current() {
   const radio = (n) => (document.querySelector(`input[name=${n}]:checked`) || {}).value;
@@ -731,9 +748,11 @@ function current() {
     status: radio('status'),
     scroll: $('f-scroll').value,
     message: local ? $('f-message').value.replace(/[\r\n\t]+/g, ' ').trim() : '',
-    message_url: $('f-message_url').value.trim(),
+    message_url: radio('msgmode') === 'url' ? $('f-message_url').value.trim() : loaded ? loaded.message_url : $('f-message_url').value.trim(),
     images: imagesValue(),
     show_settings: $('f-show_settings').checked ? '1' : '0',
+    news: (local ? loaded && loaded.news === true : radio('msgmode') === 'news') ? '1' : '0',
+    news_topics: radio('msgmode') === 'news' ? topicLines().join('|') : loaded ? loaded.news_topics || DEFAULT_TOPICS : DEFAULT_TOPICS,
   };
 }
 
@@ -756,6 +775,8 @@ function base() {
     message_url: b.message_url,
     images: photosLoaded ? imagesValueOf(initialPhotoState()) : b.images,
     show_settings: b.show_settings === false ? '0' : '1',
+    news: b.news === true ? '1' : '0',
+    news_topics: b.news_topics || DEFAULT_TOPICS,
   };
 }
 
@@ -763,7 +784,7 @@ function diff() {
   if (!loaded) return {};
   const a = base(), c = current(), out = {};
   for (const k of FIELDS) if (a[k] !== c[k]) out[k] = c[k];
-  // 文字の出どころを URL に戻すときは message= を消す (空で送る)
+  // ニュース / URL に戻すときは message= を消す (空で送る)。
   return out;
 }
 
@@ -815,7 +836,8 @@ function fillForm(s) {
   $('f-scroll').value = String(s.scroll);
   $('f-message_url').value = s.message_url;
   $('f-message').value = s.local_message ? s.message : '';
-  (s.local_message ? $('m-local') : $('m-url')).checked = true;
+  $('f-news_topics').value = (s.news_topics || DEFAULT_TOPICS).replace(/\|/g, '\n');
+  (s.local_message ? $('m-local') : s.news ? $('m-news') : $('m-url')).checked = true;
   $('f-show_settings').checked = s.show_settings !== false;
   photoState = initialPhotoState();
   renderPhotos();
@@ -824,8 +846,14 @@ function fillForm(s) {
 
 function refreshUi() {
   const local = $('m-local').checked;
-  $('wrap-url').hidden = local;
+  const news = $('m-news').checked;
+  $('wrap-news').hidden = !news;
+  $('wrap-url').hidden = local || news;
   $('wrap-local').hidden = !local;
+  const topics = topicLines();
+  const tooLong = topics.some((s) => bytes(s) > 80);
+  $('c-news_topics').textContent = topics.length ? `${topics.length} / 5 件${tooLong ? ' · 80バイトを超えるトピックがあります' : ''}` : '空欄: 最初の5件に戻します';
+  $('c-news_topics').classList.toggle('over', topics.length > 5 || tooLong);
   $('o-scroll').value = $('f-scroll').value + ' px';
   const pb = bytes($('f-place').value.trim());
   $('c-place').textContent = `${pb} / 32 バイト`;
@@ -835,7 +863,7 @@ function refreshUi() {
   $('c-message').classList.toggle('over', mb > 512);
   const d = diff();
   const n = Object.keys(d).length;
-  const map = { place: 'f-place', lat: 'f-lat', lon: 'f-lon', tz: 'f-tz', rotate: 'f-rotate', power_display: 'f-power_display', power_minutes: 'f-power_minutes', power_price: 'f-power_price', slide: 'f-slide', message: 'f-message', message_url: 'f-message_url' };
+  const map = { place: 'f-place', lat: 'f-lat', lon: 'f-lon', tz: 'f-tz', rotate: 'f-rotate', power_display: 'f-power_display', power_minutes: 'f-power_minutes', power_price: 'f-power_price', slide: 'f-slide', message: 'f-message', message_url: 'f-message_url', news_topics: 'f-news_topics' };
   for (const [k, id] of Object.entries(map)) $(id).classList.toggle('changed', k in d);
   $('save-msg').innerHTML = n ? `<b>未保存の変更 ${n} 件</b> (${Object.keys(d).map(labelOf).join('、')})` : '変更はありません';
   $('btn-save').disabled = !n;
@@ -846,6 +874,8 @@ function refreshUi() {
 function labelOf(k) {
   if (k === 'power_display') return '電力表示';
   if (k === 'power_minutes') return 'グラフ期間';
+  if (k === 'news_topics') return 'ニュースのトピック';
+  if (k === 'news') return 'ニュース';
   if (k === 'power_price') return '電気代の単価';
   return { place: '地名', lat: '緯度', lon: '経度', tz: '時差', layout: '画面構成', rotate: '画面の向き', slide: '切り替え間隔', status: '状態表示', scroll: '速さ', message: '文字', message_url: 'URL', images: '写真の並び', show_settings: '設定 URL の表示' }[k] || k;
 }
@@ -869,9 +899,15 @@ function validate(c) {
   if (!(lon >= -180 && lon <= 180)) return '経度は -180〜180 です';
   if ($('m-local').checked && !c.message) return '表示する文字を入れてください (URL から取得するなら切り替えてください)';
   if (bytes(c.message) > 512) return '流れる文字が長すぎます (512 バイトまで)';
-  if (!$('m-local').checked && !/^https?:\/\//.test(c.message_url)) return 'URL は http:// か https:// で始めてください';
-  if (c.message_url.includes('#')) return 'URL に # は使えません';
   if (!priceOk(c.power_price)) return '電気代の単価は 0.01〜999.99 の数で、小数は 2 桁までです (例: 31 / 29.84)';
+  if ($('m-url').checked && !/^https?:\/\//.test(c.message_url)) return 'URL は http:// か https:// で始めてください';
+  if ($('m-url').checked && c.message_url.includes('#')) return 'URL に # は使えません';
+  if ($('m-news').checked) {
+    const topics = topicLines();
+    if (topics.length > 5) return 'トピックは最大5件です (1行に1件)';
+    if (topics.some((s) => bytes(s) > 80)) return 'トピックは1件80バイトまでです (日本語なら26文字ほど)';
+    if (topics.some((s) => /[|\p{Cc}]/u.test(s))) return 'トピックに | や制御文字は使えません。1行に1件ずつ入力してください';
+  }
   return '';
 }
 
@@ -1253,7 +1289,7 @@ function paintLcd() {
   if (!c) return;
   $('lcd-place').textContent = c.place || '—';
   $('note-tz').textContent = ' UTC' + c.tz + ' ';
-  let text = $('m-local').checked ? (c.message || '(文字なし)') : (lastStatus && lastStatus.message_state ? `URL の文字 (${lastStatus.message_state})` : 'URL の文字');
+  let text = $('m-news').checked ? (c.news_topics || DEFAULT_TOPICS).split('|').join(' / ') + ' のニュース' : $('m-local').checked ? (c.message || '(文字なし)') : (lastStatus && lastStatus.message_state ? `URL の文字 (${lastStatus.message_state})` : 'URL の文字');
   if (c.show_settings === '1') text += `\u3000◆\u3000設定 http://${(lastStatus && lastStatus.ip) || location.hostname}/  コード ••••••\u3000◆`;
   $('lcd-band').textContent = text;
   if (lastStatus) {
