@@ -51,3 +51,18 @@ fn all_rgb565_colors_survive_both_layouts() {
         }
     }
 }
+
+#[test]
+fn sd_dat0_matches_the_selected_peripheral_and_keeps_s18_i2c_free() {
+    #[allow(non_snake_case)]
+    struct Pins {
+        PIN_19: u8,
+        PIN_0: u8,
+    }
+    let p = Pins { PIN_19: 19, PIN_0: 0 };
+    assert_eq!(pins::sd_bus(true), (19, 26, 27, 28));
+    assert_eq!(pins::sd_bus(false), (0, 26, 27, 28));
+    assert_eq!(crate::sd_miso_pin!(p), pins::SD_MISO_PIN);
+    assert_eq!(pins::SD_MISO_PIN, if cfg!(feature = "board-s12") { 19 } else { 0 });
+    assert_ne!(p.PIN_0, p.PIN_19);
+}

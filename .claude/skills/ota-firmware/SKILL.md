@@ -5,7 +5,7 @@ description: OTA で配る / 更新されるファームウェア (ticker、wifi
 
 # OTA ファームウェアの変更チェックリスト
 
-Pico 2 W (RP2350) の実機は、Release の `manifest.json` が指す bin (v0.3.0〜 `ticker.bin`) を OTA で取りに行く。
+S18 は `s18-ota/manifest.json` から版数を取得し、対応するタグの `ticker.bin` を OTA で取りに行く。旧配線の Latest を変更しない。
 **OTA の経路が壊れた版を一度でも buy させると、USB (BOOTSEL + UF2) でしか直せない** (0.4.0 で実際に起きた)。
 詳細は [docs/ticker.md §8](../../../docs/ticker.md) (OTA 到達保証)、[docs/ota-design.md](../../../docs/ota-design.md)、
 [docs/wifi-ota.md](../../../docs/wifi-ota.md)。ここは作業の手順と、壊してはいけないものの一覧だけ。
@@ -133,10 +133,10 @@ python3 scripts/stack-report.py target/thumbv8m.main-none-eabihf/release/ticker 
 2. PR → CI 緑 (build ジョブ内のホストテストとスタック検査が Release の関門)。
 3. rebase merge (`gh api -X PUT .../pulls/N/merge -f merge_method=rebase`)。
 4. `release.yml` を dispatch:
-   `gh api -X POST repos/fnc765/aki300yenLCD-raspico2w/actions/workflows/release.yml/dispatches -f ref=main -f 'inputs[version]=X.Y.Z'`
+   `gh api -X POST repos/fnc765/aki300yenLCD-raspico2w/actions/workflows/release.yml/dispatches -f ref=main -f 'inputs[version]=X.Y.Z' -f 'inputs[ref]=<mainの完全なSHA>'`
    (プロキシ経由のタグ push は 403。`gh pr create` / `gh release download` も GraphQL で 403 なので REST を使う)。
-5. Release の `manifest.json` を確認: `bin` が OTA の bin (`ticker.bin`)、`size` と `sha256` がアセットと一致。
-   **稼働中の機体は manifest の `bin` をそのまま取りに行く** (名前を変えると全台がそれに切り替わる)。
+5. `s18-ota` の `manifest.json` と Release の `s18-manifest.json` が一致し、`board` が `s18`、`bin` が `ticker.bin`、
+   `size` と `sha256` が実際のアセットと一致することを確認。Latest は旧基板のままにする。
    1.0.1〜 の機体は `bin` が `ota::OTA_BIN_NAMES` (`ticker.bin`) に無い manifest、IMAGE_DEF が TBYB でない /
    版数が manifest と違うイメージを入れない (`src/ota/image.rs`)。`scripts/check-image-def.py <bin> --version X.Y.Z`
    が同じ検査 (CI と `make-manifest.sh` も呼ぶ)。manifest の `bin` 名を変える / 新しい bin を配るときは

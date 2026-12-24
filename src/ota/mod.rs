@@ -9,19 +9,12 @@
 //!   定期的な更新確認と書き込み、LCD 用の状態文字列)。`wifi_ota` と `ticker` が共用し、bin 側は描画だけを持つ。
 
 pub mod app;
+pub mod channel;
 pub mod http;
 pub mod image;
 pub mod manifest;
 pub mod slot;
-
-use core::fmt::Write as _;
-
-use heapless::String;
-
-/// 更新元リポジトリ (`gh api repos/... --jq .full_name` の正規名)。SD カード等からは読まない。
-pub const REPO: &str = "fnc765/aki300yenLCD-raspico2w";
-/// Release アセット名
-pub const MANIFEST_NAME: &str = "manifest.json";
+pub use channel::{MANIFEST_NAME, REPO};
 /// manifest の `bin` として受け付ける Release アセット名 (1.0.1〜)。
 ///
 /// Release には全 bin の `.bin` / `.sha256` が付くので、名前を自由にすると manifest の書き換えだけで
@@ -31,16 +24,6 @@ pub const MANIFEST_NAME: &str = "manifest.json";
 pub const OTA_BIN_NAMES: &[&str] = &["ticker.bin"];
 /// GitHub の署名付きリダイレクト先 URL (release-assets.githubusercontent.com は JWT 付きで 1 kB を超える)
 pub const URL_MAX: usize = 2048;
-
-/// `url` を `https://github.com/<REPO>/releases/latest/download/<name>` にする。
-///
-/// 0.4.1〜: 値で返さず呼び出し側のバッファへ直接書く。`String<URL_MAX>` (2 kB) を値で返すと、
-/// 呼び出しごとに main タスクの poll のスタックフレームに 2 kB の一時領域が取られていた
-/// (0.4.0 は 5 か所で計 10 kB、docs/ticker.md「スタック」)。
-pub fn set_latest_asset_url(url: &mut String<URL_MAX>, name: &str) {
-    url.clear();
-    let _ = write!(url, "https://github.com/{}/releases/latest/download/{}", REPO, name);
-}
 
 /// OTA の失敗理由 (LCD に短く表示する)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, defmt::Format)]

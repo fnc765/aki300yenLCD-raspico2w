@@ -1,4 +1,4 @@
-# ネットワーク・ティッカー (`ticker`, v0.3.0〜、現行ソース v0.6.4)
+# ネットワーク・ティッカー (`ticker`、現行ソース v1.0.0)
 
 0.6.0 で [P110M の Matter 消費電力表示](matter-power.md) を追加した。
 前回の probe の登録情報を SD に引き継ぎ、Pico 2 W 単体で取得して LCD に W を表示する。
@@ -162,7 +162,7 @@ OTA の診断に欠かせないが画面の 3 分の 1 を使うので、**必�
 | 天気 | `api.open-meteo.com/v1/forecast` (API キー不要) | HTTPS (TLS 1.3 / AES-128-GCM / RSA-PSS、GitHub と同じ設定)。TLS 失敗時は次回から `http://` (Open-Meteo は平文も受ける) | 30 分 | 2 分 |
 | [ニュース](news-ticker.md) (既定) | Google ニュースの検索 RSS | HTTPS、最大 5 トピック合計 10 秒 | 約 5 分 | 前の見出しを保持し、次の周期に再試行 |
 | 流れる文字 (news=0) | `ticker.txt` の `message_url` (既定: このリポジトリの `ticker/message.txt`、raw.githubusercontent.com) | HTTPS (200 直返し、リダイレクト無し) | 5 分 | 1 分 |
-| OTA | GitHub Release の `manifest.json` → `ticker.bin` | HTTPS (wifi_ota と同じ) | 60 秒 | 60 s → 最大 10 min |
+| OTA | [S18 専用 manifest](wifi-ota.md) | HTTPS | DHCP 完了の 5 秒後、以後 60 秒ごと | 次回の確認で再試行 |
 
 - 時刻は同期時の UNIX ミリ秒 + embassy の単調時計 (`Instant`) で進める。表示は固定オフセット
   (`ticker.txt` の `tz`、既定 +9 = JST)。夏時間は扱わない。
@@ -189,13 +189,8 @@ OTA の診断に欠かせないが画面の 3 分の 1 を使うので、**必�
   OTA 確認より前に buy していた (OTA の経路が壊れた版でも buy してしまう)。取得の成否は問わない (落ちずに戻ってくればよい)。
 - buy 待ちの間 (OTA で届いてから 40〜60 s。状態行 2 が黄色の `TBYB:pending 41/180s wait:message` → `settle 12s`) は、
   時計・天気・文字・写真は普段どおり動く。OTA 確認は manifest を読むだけ (buy の後にダウンロード)。
-- OTA イメージの切り替え: v0.2.x の `wifi_ota` は manifest の `bin` に書かれた名前をそのまま
-  `releases/latest/download/<bin>` から取る (`src/ota/app.rs` の `latest_asset_url(&manifest.bin)`)。
-  v0.3.0 の Release では `manifest.json` が `ticker.bin` を指すので、**0.2.8 の `wifi_ota` が動いている機体は
-  そのまま `ticker` 0.3.0 をダウンロードして切り替わる**。以後の版も `ticker.bin` で配る。
-  `wifi_ota.bin` / `wifi_ota.uf2` (TBYB 付き) も Release には引き続き付けるが、manifest からは参照しない。
-- `ticker` から `wifi_ota` に戻したいときは USB (`wifi_ota-plain.uf2`) で書くか、manifest の `bin` を
-  `wifi_ota.bin` にした Release を出す (版数は上げる必要がある)。
+- S18 は `s18-ota/manifest.json` で基板名と版数を確認し、対応するタグの `ticker.bin` のみを受け取る。
+  旧基板用 Latest からの移行には [初回の USB 導入](wifi-ota.md) が必要。
 
 ## 4. 設定: SD カードの `ticker.txt` (任意)
 
@@ -606,6 +601,7 @@ OTA 確認 (同じ TLS の経路) より前に buy していたので、自分�
 
 | 版 | 内容 |
 |---|---|
+| 1.0.0 | S18 を既定化し、基板別 OTA、ニュース、LCD 診断、USB の起動診断・設定案内を統合。 |
 | 0.6.4 | 電力値を枠内で右寄せし、グラフの数値・時計の高さと行間を調整。グラフを左の136pxの枠に収め、中央の背景を広く見せる。時計・日付・天気の枠は最も広い表示行に合わせて自動で幅を変え、気温の右に降水確率を表示。設定ページの狭い画面・写真操作・ダイアログ・保存帯の配置を修正し、LCDとWebの配置検証を追加 |
 | 0.6.3 | 電力表示の通常 / 大きく / 大きく＋グラフと、1分・5分・30分・1時間・6時間・24時間の期間選択を追加。設定ページと SD の設定に対応。固定 RAM の履歴は起動中に蓄積し、欠測区間を線でつながない。180度回転・下部の状態表示条件は維持 |
 | 0.6.2 | デバイスを逆さに置くための画面全体の180度回転を追加。設定ページの「画面の向き」または SD の `rotate=180` で時計・天気・電力・流れる文字・背景をまとめて回転する。既定は `rotate=0`。回復モードは SD を読まず通常の向きで表示する |

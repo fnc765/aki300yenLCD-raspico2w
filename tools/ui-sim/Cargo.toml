@@ -9,6 +9,10 @@ version = "0.4.0"
 edition = "2024"
 publish = false
 
+[features]
+default = ["board-s12"]
+board-s12 = []
+
 [dependencies]
 embedded-graphics = "0.8"
 heapless = "0.8"

@@ -28,10 +28,8 @@ SD の `ticker.txt` に `message_url=` を明記している場合は、その�
 - **任意の push / ブランチ**: Actions タブ → 該当の `build` 実行 → Artifacts の
   `firmware-<commit SHA>` をダウンロード（zip 内に `<bin名>.elf` / `<bin名>.uf2` / `commit.txt`）。
   保持期間は 14 日です。
-- **リリース**: `v*` 形式のタグ（例 `v0.1.0`）を push すると、同名の GitHub Release が
-  自動作成され、全 bin の UF2 が添付されます。こちらは無期限に残ります。
-  タグを手で打たずに Actions → `release` → Run workflow（`version` = `Cargo.toml` の版数）でも
-  同じ Release を作れます（`.github/workflows/release.yml`、詳細は [wifi-ota.md §3](wifi-ota.md#3-更新を配る-開発者側)）。
+- **リリース**: [S18 の配信手順](wifi-ota.md#3-更新を配る-開発者側) を参照。`release.yml` の手動実行だけが
+  ticker と初回導入用の UF2 を公開し、S18 専用チャンネルを更新します。旧基板は `--no-default-features` で別途検査します。
 - **手動実行**: Actions → `build` → Run workflow。`bin` 入力に bin 名を入れると
   その 1 つだけをビルドします（既定は `sd_bmp_viewer`）。
 

@@ -34,7 +34,7 @@ use reqwless::client::{HttpClient, TlsConfig, TlsVerify};
 use super::http::{self, BodySink};
 use super::manifest::{Manifest, Version};
 use super::slot::{self, OtaFlash, SectorBuffers, SlotWriter, Slots, slot_label};
-use super::{MANIFEST_NAME, OTA_BIN_NAMES, OtaError, URL_MAX, image, set_latest_asset_url};
+use super::{MANIFEST_NAME, OTA_BIN_NAMES, OtaError, URL_MAX, channel, image};
 use crate::ab_boot::{self, BootInfo};
 use crate::boot_policy::{BUY_SETTLE_MS, BuyGate, BuyInputs, BuyStep, CheckFailure, CheckOutcome, Round, classify_check};
 use crate::boot_trace::{self, ResetReason, SelftestCounters, Stage, Trace};
@@ -1020,7 +1020,7 @@ pub async fn run_ota_check(
     let mut client = net.client(&mut bufs.tls_rx, &mut bufs.tls_tx);
 
     // --- [1] manifest ---
-    set_latest_asset_url(&mut bufs.url, MANIFEST_NAME);
+    channel::set_manifest_url(&mut bufs.url, cfg!(feature = "board-s12")).map_err(|_| OtaError::LocationTooLong)?;
     let manifest_len = {
         let mut sink = ManifestSink {
             buf: &mut bufs.manifest,
@@ -1090,7 +1090,8 @@ pub async fn run_ota_check(
         total: manifest.size,
     })
     .await;
-    set_latest_asset_url(&mut bufs.url, &manifest.bin);
+    channel::set_asset_url(&mut bufs.url, cfg!(feature = "board-s12"), manifest.version, &manifest.bin)
+        .map_err(|_| OtaError::LocationTooLong)?;
     let mut writer = SlotWriter::new(flash, sectors, &slots.target, manifest.size)?;
     writer.begin()?; // 先頭セクタを消して無効化
 

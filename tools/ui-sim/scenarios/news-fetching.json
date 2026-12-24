@@ -2,12 +2,12 @@
   "layout": "glass",
   "message": "【VRChat】新着情報  / 配信元 (10/8)",
   "status": {
-    "version": "v0.6.4",
-    "ident_head": "ticker v0.6.4",
-    "ident_rest": " USB",
+    "version": "v1.0.0",
+    "ident_head": "ticker v1.0.0",
+    "ident_rest": " slot B TBYB:bought OK",
     "line1": "Wi-Fi ok | NTP ok | WX ok | MSG fetching",
     "msg": "fetching",
-    "ota": "OTA: disabled"
+    "ota": "OTA: up to date (latest 1.0.0)"
   },
   "news_fetching": true,
   "animation": {"duration_ms": 10000}

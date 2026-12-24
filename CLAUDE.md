@@ -1,7 +1,7 @@
 # CLAUDE.md
 
 Raspberry Pi Pico 2 W (RP2350) + 300 円 LCD (400×96) のファームウェア (Rust / Embassy)。
-GitHub Release の `manifest.json` から Wi-Fi OTA で自己更新する。
+S18 は `s18-ota` ブランチの `manifest.json` が指す GitHub Release の `ticker.bin` で Wi-Fi OTA を行う。旧基板の Latest と混ぜない。
 
 ## 最重要ルール
 

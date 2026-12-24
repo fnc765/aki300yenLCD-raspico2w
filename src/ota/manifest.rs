@@ -1,13 +1,11 @@
 //! `manifest.json` の解釈と semver 比較
 //!
 //! ```json
-//! {"version":"0.3.0","bin":"ticker.bin","size":1058560,"sha256":"<64 hex>"}
+//! {"board":"s18","version":"1.0.0","bin":"ticker.bin","size":1888692,"sha256":"<64 hex>"}
 //! ```
 //!
-//! `bin` は Release のアセット名で、実機はこの名前をそのまま取りに行く (v0.2.x は `wifi_ota.bin`、
-//! v0.3.0 からは `ticker.bin`。名前が変わっても古い版はそのまま新しい bin に切り替わる)。
-//!
-//! `scripts/make-manifest.sh` が生成し、CI が Release に添付する。
+//! S18 requires the board field. Legacy GP0 manifests omit it.
+//! See src/ota/channel.rs for the corresponding update URLs.
 
 use core::fmt;
 
@@ -57,6 +55,7 @@ impl fmt::Display for Version {
 /// JSON をそのまま借用する形
 #[derive(Deserialize)]
 struct RawManifest<'a> {
+    board: Option<&'a str>,
     version: &'a str,
     bin: &'a str,
     size: u32,
@@ -77,6 +76,9 @@ impl Manifest {
     /// `manifest.json` の本文を解釈する。末尾の空白 / 改行は無視する。
     pub fn parse(body: &[u8]) -> Result<Manifest, OtaError> {
         let (raw, _) = serde_json_core::from_slice::<RawManifest>(body).map_err(|_| OtaError::Manifest)?;
+        if !super::channel::matches_board(cfg!(feature = "board-s12"), raw.board) {
+            return Err(OtaError::Manifest);
+        }
         let version = Version::parse(raw.version).ok_or(OtaError::Manifest)?;
         let mut bin = String::new();
         bin.push_str(raw.bin).map_err(|_| OtaError::Manifest)?;

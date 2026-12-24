@@ -33,7 +33,7 @@ HTTPS ダウンロードとフラッシュ書き込みを実装した。節番�
 | 最大イメージ | `wifi_ota` (第 2 段階): text 619,340 + rodata 279,040 B ≈ **877 kB** (`wifi_status` は 419 kB) | `llvm-size` |
 | RAM 空き | `wifi_ota`: 静的領域の終わり 0x200751B8 → スタック **44,616 B**。`wifi_status` は 112,860 B | `llvm-size` / `llvm-nm` |
 | bootrom API | embassy-rp 0.9 `rom_data` に reboot / get_sys_info / get_partition_table_info / explicit_buy / flash_* が全てある | `embassy-rp-0.9.0/src/rom_data/rp235x.rs` |
-| 配布 | GitHub Release (`v*` タグで CI が作成) のアセット | `.github/workflows/build.yml` |
+| 配布 | S18 専用 GitHub Release のアセット | `.github/workflows/release.yml` |
 | ツール | picotool 2.3.1 (partition create / load -p / uf2 convert) | `picotool help` |
 
 ## 3. パーティション構成
@@ -135,8 +135,8 @@ LCD 走査 (`src/lcd/display.rs`) は PIO0 SM0/SM1 + DMA CH0〜CH3 の **CPU 不
 ```
 [起動] → 自己診断 (LCD 走査開始、SD、Wi-Fi 接続) → TBYB なら explicit_buy
    ↓ 一定時間ごと (例: 起動 1 分後、その後 1 時間ごと)
-[1] 版数確認   GET https://github.com/<o>/<r>/releases/latest/download/manifest.json
-               (302 → objects.githubusercontent.com へ再接続) → {version, bin, size, sha256}
+[1] 版数確認   GET https://raw.githubusercontent.com/<o>/<r>/s18-ota/manifest.json
+               → {board, version, bin, size, sha256}。S18 は board=s18 必須
                → FIRMWARE_VERSION と semver 比較。新しくなければ終了
 [2] 書き込み先  BOOT_INFO / storage offset から「今起動している区画」を求め、
                他方 (P0↔P1) を対象にする
@@ -187,7 +187,7 @@ LCD 走査 (`src/lcd/display.rs`) は PIO0 SM0/SM1 + DMA CH0〜CH3 の **CPU 不
 |---|---|
 | ダウンロード中に切断・電源断 | 対象区画のみ不完全。起動側は無傷。次回また試す |
 | SHA-256 不一致 | FLASH_UPDATE 再起動しない。対象区画の先頭セクタを消しておく |
-| manifest の `bin` が `ticker.bin` でない / 受信したイメージの IMAGE_DEF が無い・TBYB でない・版数が manifest と違う (1.0.1〜) | ダウンロードしない / 確定しない (先頭セクタを消しておく)。Release には全 bin の `.bin` と `.sha256` が付くので、manifest の書き換えだけで OTA を持たない非 TBYB のイメージ (buy 無しで居座り、OTA 到達保証が効かない) を入れられた (review/fw-security-audit-2026-10-28.md H1)。CI と `make-manifest.sh` も `scripts/check-image-def.py` で同じ検査をする |
+| manifest の `bin` が `ticker.bin` でない / 受信したイメージの IMAGE_DEF が無い・TBYB でない・版数が manifest と違う (1.0.1〜) | ダウンロードしない / 確定しない (先頭セクタを消しておく)。従来の Release には全 bin の `.bin` と `.sha256` が付くので、manifest の書き換えだけで OTA を持たない非 TBYB のイメージ (buy 無しで居座り、OTA 到達保証が効かない) を入れられた (review/fw-security-audit-2026-10-28.md H1)。CI と `make-manifest.sh` も `scripts/check-image-def.py` で同じ検査をする |
 | 新版が起動しない / ハング / パニック | bootrom のウォッチドッグ (16.7 s) で旧版へ。新版は TBYB のまま残り通常起動では選ばれない (延長タスクも止まるので、延長中のハングでも同じ)。v0.2.4 から新版は進行 / panic / HardFault を WATCHDOG.SCRATCH5〜7 に記録し、旧版がそれを LCD に出す ([wifi-ota.md §5.2](wifi-ota.md#52-起動診断-v024-巻き戻りの原因を旧版の画面で読む)) |
 | 新版は起きるが Wi-Fi 等の自己診断 NG | 起動 180 s (0.4.1 まで 120 s) まではウォッチドッグを再ロードして待つ。それでも通らなければ再ロードをやめ、explicit_buy も呼ばない → ウォッチドッグで同上 |
 | 新版は Wi-Fi まで通るが OTA の経路 (TLS) や他の機能で落ちる / 止まる (0.4.0 の事故) | 0.4.2〜の buy 条件は OTA の manifest 確認 (TLS + HTTP) と機能の一巡 + 25 s を含むので buy されず、旧版へ戻る (docs/ticker.md §8.2)。0.4.1 までは Wi-Fi + DHCP だけで buy していたので、buy した後で落ちる版が残り、OTA でも直せなかった |
@@ -199,20 +199,9 @@ LCD 走査 (`src/lcd/display.rs`) は PIO0 SM0/SM1 + DMA CH0〜CH3 の **CPU 不
 
 ## 7. ビルドと配布
 
-- 各 bin は 1 つの ELF から `scripts/make-ota-image.sh` で
-  `<name>.bin` (objcopy -O binary、OTA 配布用)、`<name>.uf2` (family rp2350-arm-s)、
-  `<name>.sha256` を作る。スロット依存はない。
-- CI (`build.yml`) は全 bin の ELF/UF2/.bin と `pico2w-ab.uf2` をアーティファクトに
-  入れ、`v*` タグでは Release に UF2 / .bin / .sha256 を添付する。
-- 第 2 段階の Release アセット: `wifi_ota.bin` / `wifi_ota.uf2` (`--features tbyb`)、
-  `wifi_ota-plain.uf2` (TBYB 無し、Wi-Fi 未設定の機体への初回用)、
-  `manifest.json` (`scripts/make-manifest.sh`:
-  `{"version":"0.2.0","bin":"wifi_ota.bin","size":…,"sha256":"…"}`)。アセット名は版数を含めない
-  (実機は常に `releases/latest/download/<name>` を取る)。
-  タグと `Cargo.toml` の version の一致は CI で検査する (不一致ならビルド失敗)。
-- 版数を上げる手順: `Cargo.toml` の `version` を変更 → ビルド → `picotool info` で
-  `version: 0.101` などを確認 → `git tag v0.1.1`。
-
+S18 の手順は [Wi-Fi OTA §3](wifi-ota.md#3-更新を配る-開発者側) を参照。
+`src/ota/channel.rs` でビルド時の配線に対応する URL を選ぶ。S18 はタグ指定の `ticker.bin` を取得する。
+旧基板だけが従来の Latest で基板指定のない manifest を参照する。
 ## 8. 初回セットアップ (詳細は docs/ota-setup.md)
 
 1. BOOTSEL で接続し `picotool load -v partition/pico2w-ab.uf2` (1 回だけ)。

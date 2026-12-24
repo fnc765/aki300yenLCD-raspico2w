@@ -37,6 +37,7 @@ news_topics=VRChat|電子工作|AI|アイマス|FF14
 
 ## 確認方法
 
+- ローカルの RSS を `cargo run --release --example news_feed -- <RSSファイル>`（`tools/ticker-tests` 内）で解析できる。`selected_json` は選択された見出し。
 - `tools/ticker-tests` と `tools/ui-sim` の各ディレクトリで `cargo test --release --locked`。
   UI の入力例は `scenarios/news-normal.json` と `scenarios/news-fetching.json`。
 - 設定画面はローカルの `tools/settings-mock/mock_server.py` で確認する。

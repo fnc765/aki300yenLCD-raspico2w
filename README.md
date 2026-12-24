@@ -9,8 +9,8 @@ PIO + DMA で駆動し、その表示を持ったファームウェアを **Wi-F
 - **LCD 駆動**: PIO0 の 2 つのステートマシンが RGB666 + NCLK と HSYNC/VSYNC を出力し、DMA CH0〜CH3 の
   自走リングが 60 Hz でフレームバッファを流し続けます。CPU は垂直ブランキング中にバックバッファを
   フロントへコピーするだけで、フラッシュ消去・書き込み中 (割り込み禁止、数百 ms) でも走査は乱れません。
-- **Wi-Fi OTA**: `wifi_ota` bin が SD カードの `WIFI.TXT` で Wi-Fi に接続し、60 秒ごとに GitHub Release の
-  `manifest.json` を HTTPS で取得します。自分より新しい版があれば `wifi_ota.bin` を **他方の A/B 区画** に
+- **Wi-Fi OTA**: `ticker` が SD カードの `WIFI.TXT` で Wi-Fi に接続し、60 秒ごとに S18 専用の
+  `manifest.json` を HTTPS で取得します。自分より新しい版があれば `ticker.bin` を **他方の A/B 区画** に
   ストリーミング書き込みし、SHA-256 と読み戻しで検証してから RP2350 bootrom の FLASH_UPDATE 再起動で
   新版を起動します。新版は TBYB (Try Before You Buy) で起動し、Wi-Fi + DHCP が通ったら `explicit_buy` で
   確定、通らなければ bootrom のウォッチドッグで旧版に戻ります。独自ブートローダは書かず、bootrom の
@@ -39,7 +39,8 @@ PIO + DMA で駆動し、その表示を持ったファームウェアを **Wi-F
 | microSD | GPIO ビットバング SPI (基板配線がハード SPI のピン組ではないため) |
 | 電源 | LCD の ±13.8 V (VGON/VSS) と CCFL インバータが別途必要 ([hardware-connection.md](docs/hardware-connection.md)) |
 
-下表は S11 までの既定配線です。S12 以降（S18 を含む）のビルドでは `board-s12` を指定します。
+**既定は [S18 の配線](docs/s18-wiring.md)（S12 以降、SD は GP19）です。**
+下表は S11 までの旧配線です。旧基板は `--no-default-features` を指定します。
 
 | 機能 | GPIO | リソース |
 |---|---|---|
@@ -142,12 +143,10 @@ docs/               設計・手順・実機で得た知見 (下記リンク)
 
 ### 更新フロー (`ticker` / `wifi_ota` 共通、`src/ota/app.rs`)
 
-1. DHCP 完了の 5 秒後、以後 60 秒ごとに `https://github.com/<repo>/releases/latest/download/manifest.json` を取得
-   (github.com の 302 → `*.githubusercontent.com` のリダイレクトは自前で追う。404 = Release 無しは正常)。
-2. `{"version","bin","size","sha256"}` を読み、自分の `CARGO_PKG_VERSION` より厳密に新しいときだけ続行。
+1. DHCP 完了の 5 秒後、以後 60 秒ごとに `https://raw.githubusercontent.com/<repo>/s18-ota/manifest.json` を取得（404 は次回再確認）。
+2. `board` が `s18`、`bin` が `ticker.bin` で、自分より厳密に新しい版だけを対象にする。
 3. 書き込み先は自分が起動している区画の他方。まず先頭セクタ (IMAGE_DEF) を消して無効化。
-4. manifest の `bin` (v0.3.0〜 `ticker.bin`、v0.2.x は `wifi_ota.bin`) を 4 kB ずつ受信しながらセクタ消去 →
-   256 B ページ書き込み。同時に SHA-256 を計算。名前は manifest に従うので、bin の種類の切り替えも OTA でできる。
+4. `releases/download/vX.Y.Z/ticker.bin` を 4 kB ずつ受信しながらセクタ消去 → 256 B ページ書き込み。並行して SHA-256 を計算。
 5. サイズと SHA-256 が manifest と一致し、先頭セクタの IMAGE_DEF が TBYB の RP2350 実行イメージで版数が manifest と
    一致する (1.0.1〜 `src/ota/image.rs`。manifest の `bin` も `ticker.bin` だけ) なら先頭セクタを書き、
    **0x1C000000 (アドレス変換もキャッシュも通さない XIP 窓)** から全域を読み戻してもう一度 SHA-256 を照合。
@@ -177,7 +176,7 @@ cargo build --release --bin ticker --features tbyb     # OTA で配る (Release 
 
 ### S12 以降の基板（S18 を含む）
 
-対応する 7 本だけを選び、旧基板の ELF と出力先を分けます。
+対応する 7 本を選び、出力先を分けます。S18 では `board-s12` の指定を省略できます。
 
 ```sh
 cargo build --locked --release --features board-s12 --target-dir target/s12 \
@@ -190,9 +189,9 @@ cargo build --locked --release --features board-s12,tbyb --target-dir target/s12
 `ticker` は通常起動時も回復モードで SD が必要なときも同じ配線を使います。
 `layer*`、`src/main.rs`、`ota_selftest_min` は旧配線用の実験コードです。S18 には書き込まないでください。
 
-**OTA 配信は基板別に分離されていません。** `board-s12` は配線だけを切り替えます。
-`ticker` と `wifi_ota` は両基板とも同じ Latest を参照するため、配信経路を分離するまで
-S12 以降のビルドは検証用とし、共通の Release に載せないでください。
+旧配線用は `cargo build --locked --release --no-default-features --bin ticker --target-dir target/legacy`。
+旧基板は従来の Latest を参照します。**S18 で旧版から移行する場合は初回のみ USB で導入**してください。
+S18 用 Release は Latest にせず、配信先を [基板別に分離](docs/wifi-ota.md) しています。
 
 ### LCD の USB 診断
 
@@ -207,7 +206,7 @@ ELF から配布物を作るには picotool 2.x が必要です:
 ```sh
 PICOTOOL=/path/to/picotool scripts/make-ota-image.sh target/thumbv8m.main-none-eabihf/release/ticker out
 #   → out/ticker.bin (OTA 用生イメージ) / out/ticker.uf2 / out/ticker.sha256
-scripts/make-manifest.sh out/ticker.bin 0.3.0 out/manifest.json
+scripts/make-manifest.sh out/ticker.bin 1.0.0 out/manifest.json
 scripts/make-partition-table.sh                 # partition/pico2w-ab.uf2
 ```
 
@@ -226,7 +225,7 @@ OTA で配るファーム (`ticker` など) や `src/ota`・起動の方針・�
    ([ota-setup.md §1](docs/ota-setup.md))。
 2. **Wi-Fi 設定**: microSD (FAT16/32) のルートに `WIFI.TXT` を置く (1 行目 SSID、2 行目 WPA2 パスフレーズ。
    [wifi-status.md](docs/wifi-status.md))。
-3. **最初のアプリ**: Release から `ticker-plain.uf2` (TBYB 無し。Wi-Fi 未設定でも起動する) を D&D するか
+3. **最初のアプリ**: S18 と明記された Release から `ticker-plain.uf2` (TBYB 無し。Wi-Fi 未設定でも起動する) を D&D するか
    `picotool load -f -v -x ticker-plain.uf2`。Wi-Fi が確実に通る機体なら `ticker.uf2` (TBYB 付き) でもよいが、
    Wi-Fi + DHCP が通らないと 16.7 s で旧版へ戻る (旧版が無ければ BOOTSEL に落ちる)。
    (`wifi_ota-plain.uf2` も同様に使える。任意で `TICKER.TXT` を SD に置く: [ticker.md §4](docs/ticker.md))
@@ -235,19 +234,8 @@ OTA で配るファーム (`ticker` など) や `src/ota`・起動の方針・�
 
 ## リリースと自動更新
 
-1. `Cargo.toml` の `version` を上げる (IMAGE_DEF の版数は自動で追従)。
-2. main にマージする。
-3. Release を作る。**タグ `vX.Y.Z` の X.Y.Z と `Cargo.toml` の `version` が一致しないと CI が失敗し、Release は
-   作られません。**
-   - Actions → `release` → Run workflow で `version` を入力 (`gh workflow run release.yml -f version=X.Y.Z`)。
-     `release.yml` が版数一致とタグ未存在を確認し、`build.yml` のビルドジョブを呼んでから注釈付きタグを打ち、
-     Release にアセットを添付します。
-   - または `git tag vX.Y.Z && git push origin vX.Y.Z`。`build.yml` の `push: tags` が同じことをします。
-4. Release には全 bin の `.uf2` / `.bin` / `.sha256`、`pico2w-ab.uf2`、そして `--features tbyb` でビルドした
-   `ticker.bin` / `ticker.uf2` (と `wifi_ota.bin` / `wifi_ota.uf2`) と、`ticker.bin` を指す `manifest.json` が付きます。
-   実機は常に `releases/latest/download/<name>` を見るので、アセット名に版数は入れません。
-5. 稼働中の機体は 60 秒以内に manifest を見に行き、新しければ更新 → 再起動 → 自己診断 → 確定します。
-
+[S18 のリリース手順](docs/wifi-ota.md#3-更新を配る-開発者側) に従い、CI 通過後の main の SHA を指定して `release.yml` を実行します。
+タグの手動 push では配信されません。`s18-ota` は検証済みの `manifest.json` だけを置く独立した配信ブランチです。
 ## 実機で学んだこと
 
 - **RP2350-E10**: パーティションテーブルがある A2 機体では、UF2 の先頭に絶対ブロックが無いと BOOTSEL ドライブへの
