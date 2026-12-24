@@ -14,7 +14,7 @@ Bは同期タイミングの比較実験であり、修正済みという意味�
 
 ## ビルドと確認
 
-S11 以前は既定の18本出力。S18 を含む S12 以降は `board-s12` が必須。
+S18 は既定の16本出力。S11 以前は `--no-default-features` で18本出力。
 GP7 と GP19 はプルアップ入力のまま、GP0 は使用しない。
 SD の CS はどちらも High に保つ。基板の自動判別は行わない。
 
@@ -26,7 +26,7 @@ foreach ($board in 'legacy','s18') {
     foreach ($mode in 'A','B') {
         $features = if ($mode -eq 'A') { 'lcd-flicker-ram' } else { 'lcd-flicker-phase-reset' }
         if ($board -eq 's18') { $features += ',board-s12' }
-        cargo build --locked --release --target-dir target/gray --bin lcd_gray_test --features $features
+        cargo build --locked --no-default-features --release --target-dir target/gray --bin lcd_gray_test --features $features
         if ($LASTEXITCODE) { throw 'Build failed' }
         $elf = "target/gray/$board-$mode.elf"
         Copy-Item -LiteralPath target/gray/thumbv8m.main-none-eabihf/release/lcd_gray_test -Destination $elf

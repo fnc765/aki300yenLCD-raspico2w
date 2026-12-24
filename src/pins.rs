@@ -2,9 +2,9 @@
 //!
 //! LTA042B010F (400x96 RGB666 TFT LCD) の接続ピン割り当て
 //!
-//! # 既定の配線 (S11 まで、RGB666)
+//! # 旧配線 (--no-default-features、S11 まで、RGB666)
 //!
-//! `board-s12` (S18 を含む) では GP19 が SD DAT0、GP7 がボタン。
+//! 既定の `board-s12` (S18 を含む) では GP19 が SD DAT0、GP7 がボタン。
 //! LCD は GP7 / GP19 を駆動せず、GP2〜6、GP8〜18 の 16 本を使う。
 //! GP0 / GP1 は I2C0 用 (`vrc-uart` は GP0 を TX に使用)。
 //!
@@ -48,6 +48,16 @@ pub const HSYNC_PIN: u8 = 21;
 
 /// VSYNC (垂直同期) の GPIO (GP22)
 pub const VSYNC_PIN: u8 = 22;
+
+/// S18 uses GPIO19 for DAT0. Keep the pin number used by USB diagnostics in sync with SdMisoPin.
+pub const fn sd_bus(s12: bool) -> (u8, u8, u8, u8) {
+    (if s12 { 19 } else { 0 }, 26, 27, 28)
+}
+
+#[cfg(feature = "board-s12")]
+pub const SD_MISO_PIN: u8 = sd_bus(true).0;
+#[cfg(not(feature = "board-s12"))]
+pub const SD_MISO_PIN: u8 = sd_bus(false).0;
 
 /// 基板の SD DAT0 だけを Peripherals から取り出す。型は `sdcard::SdMisoPin`。
 #[macro_export]

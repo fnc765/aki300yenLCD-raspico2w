@@ -6,12 +6,7 @@
 #   <bin>      make-ota-image.sh が作った OTA 用フラッシュイメージ (例 out/ticker.bin、--features tbyb でビルド)
 #   <version>  semver "X.Y.Z" (先頭の v は取り除く)。Cargo.toml の version / git タグと一致させる
 #
-# 出力例:
-#   {"version":"0.3.0","bin":"ticker.bin","size":1058560,"sha256":"<64 hex>"}
-#
-# ファームウェア (src/ota/manifest.rs) はこの 4 項目だけを読む。"bin" は Release アセット名
-# (ディレクトリ無し) で、同じ Release に添付されていなければならない。実機は "bin" の名前をそのまま
-# 取りに行くので、v0.2.8 (wifi_ota) までの機体も v0.3.0 からは ticker.bin を受け取って切り替わる。
+# S18 only. Older GP wiring must stay on the legacy Latest channel.
 set -euo pipefail
 
 bin="${1:?usage: $0 <bin> <version> [out.json]}"
@@ -40,5 +35,9 @@ if [ "$name" != "ticker.bin" ]; then
 fi
 "${PYTHON:-python3}" "$(dirname "$0")/check-image-def.py" "$bin" --version "$version"
 
-printf '{"version":"%s","bin":"%s","size":%s,"sha256":"%s"}\n' "$version" "$name" "$size" "$sha256" > "$out"
+if [ "$size" -gt 1966080 ] || ! LC_ALL=C grep -aqF '/s18-ota/' "$bin"; then
+    echo "error: ticker exceeds the A/B slot or lacks the S18 channel" >&2
+    exit 1
+fi
+printf '{"board":"s18","version":"%s","bin":"%s","size":%s,"sha256":"%s"}\n' "$version" "$name" "$size" "$sha256" > "$out"
 cat "$out"

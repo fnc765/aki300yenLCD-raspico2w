@@ -60,7 +60,7 @@ Python と Pillow が必要。リポジトリのルートで対象基板の組�
 ```sh
 # S11 以前
 python scripts/make-rgb444-test.py
-cargo build --locked --release --bin rgb444_compare --features lcd-test-frames --target-dir target/rgb-legacy
+cargo build --locked --no-default-features --release --bin rgb444_compare --features lcd-test-frames --target-dir target/rgb-legacy
 
 # S12 以降（S18 を含む）
 python scripts/make-rgb444-test.py --rgb565-pins

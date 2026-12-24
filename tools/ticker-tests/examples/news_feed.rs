@@ -29,6 +29,17 @@ fn main() {
                 .filter(|h| !h.title.is_empty())
                 .count()
         );
+        for h in parser.headlines().iter().filter(|h| !h.title.is_empty()) {
+            println!(
+                "selected_json={}",
+                format!(
+                    "{{\"topic\":{topic},\"published\":{},\"title\":{:?},\"source\":{:?}}}",
+                    h.published,
+                    h.title.as_str(),
+                    h.source.as_str()
+                )
+            );
+        }
     }
     let mut text = heapless::String::<512>::new();
     for _ in 0..TOPICS * 2 {

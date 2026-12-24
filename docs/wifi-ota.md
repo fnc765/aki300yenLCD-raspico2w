@@ -1,13 +1,9 @@
-# Wi-Fi OTA (第 2 段階): `wifi_ota` で GitHub Release から自己更新する
+# Wi-Fi OTA と S18 の初回導入
 
-設計の全体は [ota-design.md](ota-design.md)、パーティションテーブルの導入と A/B・TBYB の
-実機確認は [ota-setup.md](ota-setup.md)。ここでは `wifi_ota` bin の使い方と挙動をまとめる。
-
-> **v0.3.0 から**: Release の OTA イメージ (`manifest.json` の `bin`) は `wifi_ota.bin` ではなく
-> [`ticker`](ticker.md) の `ticker.bin`。OTA / TBYB / 接続管理の本体は `src/ota/app.rs` に移して両 bin で
-> 共用しており、この文書の手順・LCD の文言・失敗時の挙動はそのまま `ticker` の下 2 行に当てはまる。
-> 実機は manifest の `bin` の名前をそのまま取りに行くので、0.2.8 の `wifi_ota` からも `ticker` へ更新される。
-
+S18 用の `ticker` は `s18-ota` ブランチだけを確認します。アプリは main で開発し、旧 S18 v1.0.0 ブランチは参照用に残します。
+S11 以前の GP0 用は引き続き従来の Latest を使用します。基板の自動判別はありません。
+旧チャンネルの S18 や同じ版数の試作機には、初回のみ USB で S18 版を導入してください。
+配線は [S18 配線表](s18-wiring.md)、起動条件は [ticker](ticker.md)、設計は [OTA 設計](ota-design.md) を参照してください。
 ## 1. 仕組み
 
 `wifi_ota` は `wifi_status` (SD カードの `WIFI.TXT` で Wi-Fi に接続し、周辺 AP の RSSI を表示) に
@@ -17,14 +13,13 @@ OTA 機能を足したもの。
 起動 → LCD 走査開始 → SD の WIFI.TXT → Wi-Fi join → DHCP
    ↓ (TBYB 起動なら、ここまで通ったら explicit_buy で確定)
    ↓ 5 秒後、以後 60 秒ごと (OTA_CHECK_INTERVAL)
-[1] GET https://github.com/fnc765/aki300yenLCD-raspico2w/releases/latest/download/manifest.json
-      302 → github.com/.../releases/download/vX.Y.Z/manifest.json → 302 → *.githubusercontent.com/... を自前で追う
+[1] GET https://raw.githubusercontent.com/fnc765/aki300yenLCD-raspico2w/s18-ota/manifest.json
       404 = Release がまだ無い (正常、次回また確認)
-[2] {"version":"0.2.1","bin":"wifi_ota.bin","size":N,"sha256":"..."} を semver で比較。
+[2] {"board":"s18","version":"1.0.0","bin":"ticker.bin","size":N,"sha256":"..."} の基板名とファイル名を検査。
       自分 (CARGO_PKG_VERSION) より厳密に新しいときだけ続行
 [3] 書き込み先 = 自分が起動している A/B 区画の他方 (P0 app-a ⇄ P1 app-b)
       対象区画の先頭セクタ (IMAGE_DEF) を消して無効化
-[4] GET .../releases/latest/download/wifi_ota.bin を 4 kB ずつ受信しながら
+[4] GET .../releases/download/vX.Y.Z/ticker.bin を 4 kB ずつ受信しながら
       セクタ消去 → 256 B ページ書き込み。同時に SHA-256 を計算。先頭 4 kB だけは RAM に取り置く
 [5] 受信サイズ == size かつ SHA-256 == sha256 なら先頭セクタを書き、
       0x1C000000 (アドレス変換を通さない XIP 窓) から全域を読み戻してもう一度 SHA-256 を比較
@@ -49,47 +44,23 @@ OTA 機能を足したもの。
 前提: パーティションテーブル `pico2w-ab.uf2` を入れてある ([ota-setup.md §1](ota-setup.md#1-パーティションテーブルの導入-1-回だけ))。
 SD カードのルートに `WIFI.TXT` (1 行目 SSID、2 行目パスワード) を置く。
 
-Release (または CI アーティファクト `firmware-<sha>`) から次のどちらかを BOOTSEL ドライブへ
-ドラッグ&ドロップ、または `picotool load -f -v -x`:
-
-| ファイル | TBYB | 用途 |
-|---|---|---|
-| `wifi_ota.uf2` | **有り** | OTA と同じイメージ。FLASH_UPDATE で起動し、Wi-Fi + DHCP が通れば buy して確定。**Wi-Fi が使えない機体に入れると 16.7 秒で旧版へ戻る** (旧版が無ければ BOOTSEL に落ちる) ので、初回は Wi-Fi 設定を済ませてから |
-| `wifi_ota-plain.uf2` | 無し | 従来どおりの起動 (ウォッチドッグ無し)。Wi-Fi 未設定でも起動する。初回はこちらが安全 |
-
-版数は bin の種類を区別しない ([ota-setup.md §4.4 の注意](ota-setup.md#44-表示修正後の再確認-v012--v013))。
-他方の区画に `ota_selftest` 等の高い版数が残っていると、電源再投入でそちらが起動する。
-その場合は `picotool erase -p <n>` で消すか、`wifi_ota` の版数を上げる。
+1. USB シリアルで対象基板を特定し、事前に全フラッシュを退避する。既存の A/B 構成があれば、再作成せず起動区画と版数を確認する。
+2. S18 向け Release の `ticker-plain.uf2`（初回推奨、TBYB 無し）を BOOTSEL で導入する。旧配線用 Latest の UF2 は使わない。
+3. USB の `USB_SD_BOOT_STATUS` で GP19、SD と Wi-Fi の読み込みを、`OTA_RESULT` で更新確認を確認する。
+   以後は新しい版が出ると空いている側に TBYB 版を取得する。高い版数の既存イメージがある場合は起動区画に注意。
 
 ## 3. 更新を配る (開発者側)
 
-1. `Cargo.toml` の `version` を上げる (例 `0.2.0` → `0.2.1`)。IMAGE_DEF の版数 (`0.201`) は自動で決まる。
-2. コミットして main に push (PR 経由でも直接でも)。
-3. Release を作る。方法は 2 つあり、どちらも **タグ `vX.Y.Z` の X.Y.Z が `Cargo.toml` の `version` と
-   一致していなければ失敗し、Release は作られない**。
-   - (a) 手でタグを push する: `git tag v0.2.1 && git push origin v0.2.1`。
-     `.github/workflows/build.yml` の `push: tags` がビルドし、`release` ジョブが Release を作る。
-   - (b) `release` ワークフローを実行する (タグを手で打てない環境や自動化向け):
-     Actions タブ → `release` → Run workflow で `version` に `0.2.1` を入れる、または
-     `gh workflow run release.yml -f version=0.2.1` (`-f ref=<ブランチ>` で main 以外も可、既定 main)。
-     `.github/workflows/release.yml` が `Cargo.toml` の版数一致とタグ未存在を確認してから
-     build.yml のビルドジョブを呼び出し、ビルドしたコミットに注釈付きタグ `v0.2.1` を打って Release を作る。
-     GITHUB_TOKEN で push したタグは他のワークフローを起動しない (GitHub の規則) ため、
-     アセットの添付も release.yml 自身が行う。
+1. `Cargo.toml` と `Cargo.lock` の版数を更新し、PR でビルド、ホスト試験、スタックと UI を確認して main に統合する。
+2. Actions の `release.yml` で `version` に版数（例 `1.0.0`）、`ref` に統合済み main の完全な SHA を渡す。
+   ビルドは既定の S18。`ticker.bin` は TBYB 必須で 1,966,080 バイト以内、スタック余裕は 10,240 バイト以上。
+3. ワークフローがタグと S18 専用 Release を作る。旧基板に配らないため `--latest=false` かつ `s18-manifest.json` を使用。
+   公開した bin と manifest を再取得して照合し、Latest が変わっていないことを確認してから、
+   独立した `s18-ota` ブランチに `manifest.json` だけを通常 push する。手動のタグ push では配信しない。
+4. raw の反映にはキャッシュによる遅延がある。`board`、版数、サイズ、SHA-256 と対象端末の `TBYB:bought OK`、
+   次回の `OTA: up to date` を確認する。配信済みの版の差し替えはせず、新しい版数で修正する。
 
-   どちらの経路でも `wifi_ota` を `--features tbyb` でビルドして `wifi_ota.bin` / `wifi_ota.uf2` /
-   `wifi_ota.sha256` / `manifest.json` (`scripts/make-manifest.sh`) と他 bin の UF2 を Release に添付する。
-4. 実機は 60 秒以内に manifest を見に行き、新しければダウンロード → 検証 → 再起動 → 自己診断 → 確定。
-   400 kB 台のイメージで、LAN 内なら 1〜2 分で完了する見込み (実測はまだ)。
-
-手元で確認するには:
-
-```sh
-cargo build --release --bin wifi_ota --features tbyb
-PICOTOOL=/path/to/picotool scripts/make-ota-image.sh target/thumbv8m.main-none-eabihf/release/wifi_ota out
-scripts/make-manifest.sh out/wifi_ota.bin 0.2.1 out/manifest.json
-```
-
+以下は `wifi_ota` の旧表示例と実装の経緯。現行の起動判定は [ticker §8](ticker.md) を参照。
 ## 4. LCD の読み方
 
 ```

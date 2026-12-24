@@ -21,6 +21,10 @@ pub mod news;
 mod news_tests;
 #[path = "../../../src/ticker/usb_access.rs"]
 pub mod usb_access;
+#[path = "../../../src/ota/channel.rs"]
+pub mod channel;
+#[cfg(test)]
+mod s18_release_tests;
 #[path = "../../../src/lcd/scan.rs"]
 pub mod lcd_scan;
 #[path = "../../../src/ticker/power.rs"]

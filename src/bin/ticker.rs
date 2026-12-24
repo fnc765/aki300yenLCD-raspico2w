@@ -158,16 +158,61 @@ bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => UsbInterruptHandler<USB>;
 });
 
+use embassy_usb_logger::ReceiverHandler;
+
+struct UsbAccessHandler {
+    request: Mutex<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, RefCell<pico2w_300yen_lcd::ticker::usb_access::AccessRequest>>,
+    sd_ready: bool,
+    wifi_config: Result<(), &'static str>,
+}
+
+impl ReceiverHandler for UsbAccessHandler {
+    fn new() -> Self {
+        Self {
+            request: Mutex::new(RefCell::new(pico2w_300yen_lcd::ticker::usb_access::AccessRequest::default())),
+            sd_ready: false,
+            wifi_config: Err("SD not checked"),
+        }
+    }
+
+    async fn handle_data(&self, data: &[u8]) {
+        let requests = self.request.lock(|request| request.borrow_mut().receive(data));
+        if requests != 0 {
+            let response: String<112> = with_model(|m| {
+                let ready = pico2w_300yen_lcd::ticker::usb_access::can_disclose(m.show_settings, m.web_listening, NET_READY.load(Ordering::Relaxed), &m.web_url, &m.web_code);
+                let mut response = String::new();
+                let _ = write!(response, "USB_WEB_ACCESS {{\"version\":\"{}\",\"ready\":{},\"url\":\"{}\",\"code\":\"{}\"}}",
+                    FIRMWARE_VERSION, ready, if ready { m.web_url.as_str() } else { "" },
+                    if ready { m.web_code.as_str() } else { "" });
+                response
+            });
+            // Only an explicit USB query emits the code. No periodic or network log.
+            log::info!("{}", response);
+            // Retain startup diagnostics for hosts that connect after USB enumeration.
+            // Static error labels contain no SSID, password or file contents.
+            log::info!("USB_SD_BOOT_STATUS miso_gp={} card_ready={} wifi_config={:?}", pico2w_300yen_lcd::pins::SD_MISO_PIN, self.sd_ready, self.wifi_config);
+        }
+    }
+}
+
 #[embassy_executor::task]
-async fn usb_task(mut device: UsbDevice<'static, UsbDriver<'static, USB>>, class: LogClass) -> ! {
-    static LOGGER: embassy_usb_logger::UsbLogger<2048, embassy_usb_logger::DummyHandler> = embassy_usb_logger::UsbLogger::new();
+async fn usb_task(
+    mut device: UsbDevice<'static, UsbDriver<'static, USB>>,
+    class: LogClass,
+    sd_ready: bool,
+    wifi_config: Result<(), &'static str>,
+) -> ! {
+    static LOGGER: static_cell::StaticCell<embassy_usb_logger::UsbLogger<2048, UsbAccessHandler>> = static_cell::StaticCell::new();
+    let logger = LOGGER.init(embassy_usb_logger::UsbLogger::new());
+    logger.with_handler(UsbAccessHandler { sd_ready, wifi_config, ..UsbAccessHandler::new() });
     // This is the sole logger registration, before any application telemetry.
     unsafe {
-        let _ = log::set_logger_racy(&LOGGER);
+        let _ = log::set_logger_racy(&*logger);
         log::set_max_level_racy(log::LevelFilter::Info);
     }
     log::info!("TICKER_BOOT version={} private_provision={} lcd_frames={}", FIRMWARE_VERSION, !provision::MATTER.is_empty(), Display::frame_count());
-    embassy_futures::join::join(device.run(), LOGGER.create_future_from_class(class)).await;
+    log::info!("SD_BOOT miso_gp={} card_ready={} wifi_config={:?}", pico2w_300yen_lcd::pins::SD_MISO_PIN, sd_ready, wifi_config);
+    embassy_futures::join::join(device.run(), logger.create_future_from_class(class)).await;
     core::future::pending().await
 }
 
@@ -721,7 +766,7 @@ async fn render_task(shared: &'static SharedDisplay) {
                 && matches!(m.msg.as_str(), "ok(news)" | "news retry")
                 && m.message.starts_with('【')
                 && (effective_layout == Layout::Classic || !status_expanded(m, Instant::now()));
-            ((m.power_gen, m.power.view(Instant::now().as_millis() as u32)), visible)
+            ((m.power_gen, m.power.view(Instant::now().as_millis() as u32), m.power_display, m.rotate_180, m.power_minutes, m.power_trend.has_data), visible)
         });
         let spent = started.elapsed().as_micros();
         render_us_max = render_us_max.max(spent);
@@ -759,7 +804,9 @@ async fn render_task(shared: &'static SharedDisplay) {
         }
         if power_presented.0 != power_gen {
             power_gen = power_presented.0;
-            log::info!("DISPLAY_PRESENT raw_mW={:?} status={:?} frame={}", power_presented.1.milliwatts, power_presented.1.status, Display::frame_count());
+            log::info!("DISPLAY_PRESENT raw_mW={:?} status={:?} frame={} rotate={} power_display={} power_minutes={} graph_data={}",
+                power_presented.1.milliwatts, power_presented.1.status, Display::frame_count(),
+                if power_presented.3 { 180 } else { 0 }, power_presented.2.name(), power_presented.4, power_presented.5);
         }
     }
 }
@@ -1436,6 +1483,9 @@ impl web_server::App for WebHost<'_> {
                 let _ = m.msg.push_str("---");
             }
         });
+        log::info!("DISPLAY_CONFIG rotate={} power_display={} power_minutes={} news={} topics={}",
+            if new.rotate_180 { 180 } else { 0 }, new.power_display.name(), new.power_minutes, new.news,
+            news::Topics::parse(&new.news_topics).map_or(0, |topics| topics.count()));
         let reload = old.images != new.images || old.layout != new.layout;
         slideshow::LIVE.lock(|l| {
             let mut l = l.borrow_mut();
@@ -2396,7 +2446,7 @@ async fn main(spawner: Spawner) {
 
     // --- picotool 用 USB reset interface ---
     let (usb, class) = build_logged_usb_device(UsbDriver::new(p.USB, Irqs), "Network Ticker");
-    spawner.spawn(usb_task(usb, class)).unwrap();
+    spawner.spawn(usb_task(usb, class, sd.is_some(), credentials.as_ref().map(|_| ()).map_err(|e| *e))).unwrap();
 
     // --- CYW43439 + embassy-net (DHCP) ---
     boot_trace::stage(Stage::WifiPowerCycle);

@@ -25,6 +25,14 @@ LCD の見本 (ui-sim、`tools/ui-sim/scenarios/settings*.json`):
 - `layout=dock`: 下の台の 2 行目 (`settings-dock.json`)
 - 流れる文字の組み立ての規則 (区切り、IP が無いとき、`show_settings=0`、長い文字の切り方) は [ticker.md §1.3](ticker.md)
 
+### USB から確認する
+
+`pyserial` が入った環境で `python tools/read_usb_access.py --serial <対象のUSBシリアル> --status` を実行する。
+USB の `WEB_ACCESS` 要求に対してのみ、設定案内が有効でネットワーク・サーバーが準備済みなら URL と 6 桁コードを返す。
+準備できていない場合はどちらも空。`USB_SD_BOOT_STATUS` は SD と Wi-Fi 設定の読み込み結果だけを返す。
+ツールは既定で URL とコードを表示・保存しない。`--status` は LAN 内だけで設定を変更せず状態を読む。
+必要な場合だけ `--out .local/usb-access.json` を指定する。既存ファイルは上書きしない。保存したファイルと USB 生ログは共有しない。
+
 ## 2. できること
 
 | 画面の欄 | `ticker.txt` のキー | 反映 |

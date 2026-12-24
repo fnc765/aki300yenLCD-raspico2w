@@ -1,5 +1,11 @@
 //! Bounded framing for the read-only USB `WEB_ACCESS` query.
 
+/// A USB request must never expose a code hidden by the owner or a stale URL.
+pub fn can_disclose(show: bool, listening: bool, online: bool, url: &str, code: &str) -> bool {
+    show && listening && online && !url.is_empty()
+        && code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())
+}
+
 const REQUEST: &[u8] = b"WEB_ACCESS";
 
 #[derive(Default)]

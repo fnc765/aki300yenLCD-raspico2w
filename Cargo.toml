@@ -1,7 +1,7 @@
 [package]
 edition = "2024"
 name = "pico2w-300yen-lcd"
-version = "0.6.4"
+version = "1.0.0"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
@@ -85,7 +85,7 @@ miniz_oxide = { version = "0.8", default-features = false }
 miniz_oxide = "0.8"
 
 [features]
-default = []
+default = ["board-s12"]
 # IMAGE_DEF に TBYB (Try Before You Buy) フラグを立てる。OTA で書き込む
 # イメージ用。FLASH_UPDATE 起動でのみ選ばれ、explicit_buy するまで確定しない。
 tbyb = []

@@ -124,6 +124,7 @@ def parse(elf):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("elf")
+    ap.add_argument("--min-margin", type=int, default=1, help="required stack headroom in bytes")
     ap.add_argument("--all", action="store_true", help="TlsVerify::None で呼ばれない証明書検証も含める")
     ap.add_argument("--top", type=int, default=0, help="大きなフレームの関数を N 個出す")
     ap.add_argument("--path", type=int, default=8, help="各根の最深経路を何段まで出す")
@@ -187,7 +188,7 @@ def main():
         for p in path[: args.path]:
             print(f"  {frame[p]:6d}  {p[:150]}")
     print(f"\nworst task path + overhead: {deepest + overhead} B, free {free} B, margin {free - deepest - overhead} B")
-    return 0 if deepest + overhead < free else 1
+    return 0 if free - deepest - overhead >= max(1, args.min_margin) else 1
 
 
 if __name__ == "__main__":
