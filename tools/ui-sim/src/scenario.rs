@@ -50,6 +50,8 @@ pub struct Scenario {
     pub highlight: bool,
     /// 指定すると静止画 / GIF の最初の位置を「設定の部分が範囲の左端 + この px」にする (`scroll_x` の代わり)
     pub scroll_to_settings: Option<i32>,
+    /// ニュース取得中の固定画面。
+    pub news_fetching: bool,
 }
 
 /// 設定ページの案内 (`ui::screen::Banner`)
@@ -182,6 +184,7 @@ impl Default for Scenario {
             settings_waiting: false,
             highlight: false,
             scroll_to_settings: None,
+            news_fetching: false,
         }
     }
 }
@@ -318,8 +321,9 @@ impl Scenario {
             }),
             scroll: text.line(self.highlight),
             scroll_x,
+            news_fetching: self.news_fetching,
             status: StatusView {
-                expanded: s.expanded,
+                expanded: !self.news_fetching && s.expanded,
                 line1: &s.line1,
                 line1_tone: tone(&s.line1_tone),
                 ident_head: &s.ident_head,

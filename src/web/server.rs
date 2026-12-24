@@ -916,9 +916,9 @@ impl Route {
 }
 
 /// 設定ページが送ってよい設定の名前 (ticker.txt のキー。debug_crash / sdfast は手で書くものなので受けない)
-const SETTING_KEYS: [&str; 16] = [
+const SETTING_KEYS: [&str; 18] = [
     "place", "lat", "lon", "tz", "layout", "rotate", "slide", "status", "scroll", "message", "message_url", "images", "show_settings", "power_display", "power_minutes",
-    "power_price",
+    "power_price", "news", "news_topics",
 ];
 
 /// 要求ヘッダから写した値 (本文を読む間、`w.head` を借りたままにしないため、位置だけを持つ)
@@ -1082,6 +1082,8 @@ fn write_settings(j: &mut Json<'_>, app: &impl App, sd: bool) {
     );
     j.field_int("scroll", i64::from(c.scroll_px));
     j.field_bool("show_settings", c.show_settings);
+    j.field_bool("news", c.news);
+    j.field_str("news_topics", &c.news_topics);
     j.field_str("message_url", &c.message_url);
     j.field_bool("local_message", c.local_message);
     j.key("message");

@@ -739,3 +739,80 @@ fn graph_tile_shows_the_cost_beside_the_value_without_clipping_or_overlap() {
     }
     assert!(issues.is_empty(), "{}", issues.into_iter().collect::<Vec<_>>().join("\n"));
 }
+
+#[test]
+fn loaned_drawing_pixels_are_fully_restored_for_all_layouts() {
+    use crate::{scenario::Scenario, ui::{canvas::Canvas, screen}};
+    let scenario = Scenario::default();
+    let bg: Vec<u16> = (0..PIXELS).map(|i| i as u16).collect();
+    let text = scenario.scroll_text();
+    let view = scenario.view(0, 0, &text);
+    for layout in [screen::Layout::Glass, screen::Layout::Dock, screen::Layout::Classic] {
+        let mut expected = vec![0; PIXELS];
+        screen::render(&mut Canvas::new(&mut expected), &bg, 32, &view, layout);
+        let mut loaned = expected.clone();
+        let fetching = screen::View { news_fetching: true, ..view };
+        screen::render(&mut Canvas::new(&mut loaned), &bg, 32, &fetching, layout);
+        // Fill the complete buffer with arbitrary RSS bytes, including invalid pixels.
+        loaned.fill(0xa5a5);
+        screen::render(&mut Canvas::new(&mut loaned), &bg, 32, &view, layout);
+        assert_eq!(expected, loaned, "{}", layout.name());
+    }
+}
+
+#[test]
+fn news_fetching_keeps_clock_and_scroll_fixed() {
+    use crate::{output, scenario::{Scenario, PowerJson, HistoryJson}, ui::screen};
+    let mut scenario = Scenario { news_fetching: true, power_now_secs: 300, ..Scenario::default() };
+    scenario.power = Some(PowerJson { milliwatts: Some(343300), status: "fresh".into(), age_secs: 0 });
+    scenario.power_history = (0..=300).step_by(5).map(|at_secs| HistoryJson { at_secs, milliwatts: Some(343300) }).collect();
+    let bg = vec![0x1234; PIXELS];
+    for mode in ["normal", "large", "graph", "cost"] {
+        scenario.power_display = mode.into();
+        for expanded in [false, true] {
+            scenario.status.expanded = expanded;
+            for minutes in crate::power::HISTORY_RANGES {
+                scenario.power_minutes = minutes;
+                for layout in [screen::Layout::Glass, screen::Layout::Dock, screen::Layout::Classic] {
+                    scenario.rotate = 0;
+                    let a = output::render_frame(&scenario, &bg, 32, layout, 0, 0);
+                    let b = output::render_frame(&scenario, &bg, 32, layout, 10, -200);
+                    assert_eq!(a, b);
+                    scenario.rotate = 180;
+                    let rotated = output::render_frame(&scenario, &bg, 32, layout, 10, -200);
+                    assert!(a.iter().eq(rotated.iter().rev()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn news_notice_is_centered_and_every_glyph_is_visible_inside_the_scroll_band() {
+    use crate::{font::shinonome, scenario::Scenario, ui::{canvas::Canvas, screen::{self, Layout}}};
+    let sc = Scenario { news_fetching: true, ..Scenario::default() };
+    let text = sc.scroll_text();
+    let view = sc.view(0, 0, &text);
+    let bg = vec![0; PIXELS];
+    let notice = "ニュース取得中…";
+    for (layout, y) in [(Layout::Glass, 77), (Layout::Dock, 75), (Layout::Classic, 52)] {
+        let (left, width) = layout.scroll_area(false);
+        let mut pixels = vec![0; PIXELS];
+        screen::render(&mut Canvas::new(&mut pixels), &bg, 32, &view, layout);
+        let mut x = left + (width - shinonome::text_width(notice) as i32) / 2;
+        assert!(x >= left && y + shinonome::HEIGHT as i32 <= HEIGHT as i32);
+        for ch in notice.chars() {
+            let glyph = shinonome::glyph(ch).unwrap_or_else(|| panic!("missing {ch}"));
+            let mut count = 0;
+            shinonome::draw_glyph(&glyph, x, y, |px, py| {
+                assert!((left..left + width).contains(&px));
+                assert_eq!(pixels[py as usize * WIDTH + px as usize], color::rgb(255, 204, 128),
+                    "{}: {ch} at ({px},{py})", layout.name());
+                count += 1;
+            });
+            assert!(count > 0, "empty {ch}");
+            x += i32::from(shinonome::advance_of(ch));
+        }
+        assert!(x <= left + width);
+    }
+}

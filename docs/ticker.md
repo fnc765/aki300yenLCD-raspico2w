@@ -160,7 +160,8 @@ OTA の診断に欠かせないが画面の 3 分の 1 を使うので、**必�
 |---|---|---|---|---|
 | 時刻 | `ntp.nict.jp` → 予備 `pool.ntp.org` (UDP 123) | SNTP v4 (RFC 4330、48 B、自前実装 `src/ticker/sntp*.rs`) | 6 時間 | 30 s → 最大 10 min |
 | 天気 | `api.open-meteo.com/v1/forecast` (API キー不要) | HTTPS (TLS 1.3 / AES-128-GCM / RSA-PSS、GitHub と同じ設定)。TLS 失敗時は次回から `http://` (Open-Meteo は平文も受ける) | 30 分 | 2 分 |
-| 流れる文字 | `ticker.txt` の `message_url` (既定: このリポジトリの `ticker/message.txt`、raw.githubusercontent.com) | HTTPS (200 直返し、リダイレクト無し) | 5 分 | 1 分 |
+| [ニュース](news-ticker.md) (既定) | Google ニュースの検索 RSS | HTTPS、最大 5 トピック合計 10 秒 | 約 5 分 | 前の見出しを保持し、次の周期に再試行 |
+| 流れる文字 (news=0) | `ticker.txt` の `message_url` (既定: このリポジトリの `ticker/message.txt`、raw.githubusercontent.com) | HTTPS (200 直返し、リダイレクト無し) | 5 分 | 1 分 |
 | OTA | GitHub Release の `manifest.json` → `ticker.bin` | HTTPS (wifi_ota と同じ) | 60 秒 | 60 s → 最大 10 min |
 
 - 時刻は同期時の UNIX ミリ秒 + embassy の単調時計 (`Instant`) で進める。表示は固定オフセット
@@ -171,9 +172,9 @@ OTA の診断に欠かせないが画面の 3 分の 1 を使うので、**必�
   日本語にする (0 快晴、1 晴れ、2 晴れ時々くもり、3 くもり、45/48 霧、51〜55 霧雨、61/63/65 小雨/雨/大雨、
   71/73/75 小雪/雪/大雪、80〜82 にわか雨、95 雷雨、96/99 雷雨とひょう …)。
   Open-Meteo の無料枠は 1 日 10,000 要求 / IP なので 30 分周期 (48 回/日) は十分余裕がある。
-- 流れる文字は UTF-8 テキストをそのまま 1 行に流す (改行は空白に)。512 バイト (日本語 ≈ 170 文字) で切る。
-  内容が変わったときだけ右端から流し直す。**`ticker/message.txt` を main で書き換えれば、5 分以内に
-  全機体の表示が変わる。**
+- ニュースは約 60 秒ごとに次の見出しへ切り替える。取得中は下の帯に「ニュース取得中…」を表示し、時計とスクロールを一時停止する。
+- URL モードは UTF-8 テキストをそのまま 1 行に流す (改行は空白に)。512 バイト (日本語 ≈ 170 文字) で切る。
+  内容が変わったときだけ右端から流し直す。`ticker/message.txt` を使い続ける場合は `news=0` を明示し、`message=` を空にする。
 - 取得は 1 本の TLS バッファ (16 kB + 3 kB) を共用するため、取得タスク `jobs_task` (250 ms 周期、0.4.1〜。
   0.4.0 までは main ループ) が OTA → NTP → 天気 → 文字 の優先順で**一度に 1 つずつ**行う。OTA のダウンロード中
   (数十秒〜数分) は他の取得は待つ。
@@ -217,11 +218,13 @@ OTA の診断に欠かせないが画面の 3 分の 1 を使うので、**必�
 | SD カードが無い / 初期化できない | `SD: SD INIT FAILED (ticker.txt skipped, using Tokyo)` (Wi-Fi も `wifi.txt` が無いので OTA 無し) |
 
 ```ini
-# 行頭 # はコメント。key=value、キーの大文字小文字は区別しない。値の後ろの # 以降も無視
+# key=value。キーは大文字小文字を区別しない。# 以降はコメント。message と news_topics の値は # も含めて行末まで読む
 lat=35.6812          # 緯度 (-90〜90)
 lon=139.7671         # 経度 (-180〜180)
 tz=+9                # UTC からの時差 (時間)。9 / -5.5 / +05:30 / 9:00 の形も可。±14 まで
 place=東京           # 天気の行の先頭に出す地名 (最大 32 バイト、東雲フォントにある文字)
+news=1
+news_topics=VRChat|電子工作|AI|アイマス|FF14
 message_url=https://raw.githubusercontent.com/fnc765/aki300yenLCD-raspico2w/main/ticker/message.txt
 scroll=1             # 流れる文字の速さ (px / フレーム、1〜8。60 Hz なので 1 = 60 px/s)
 slide=30             # 写真の切り替え間隔 (秒、5〜3600。0 = 切り替えない)          v0.4.0〜
@@ -234,7 +237,8 @@ power_price=31       # 電気代の単価 (円/kWh、小数 2 桁まで、0.01�
 status=auto          # 状態 3 行 auto (必要なときだけ、§1.1) / full (常に) / compact (常に小さな 1 行)
 sdfast=1             # 写真を読むときの SD の速さ 1 = 速い (読み誤りで自動的に低速へ) / 0 = 常に低速
 debug_crash=ota      # 試験用 (0.4.2〜): boot / ota / slideshow でわざと panic する (回復モードの確認用、§8)。既定は無し
-message=こんにちは   # 流れる文字をこの端末で決める (0.5.0〜)。行末まで全部 (# もそのまま)。あれば message_url を取得しない
+# 固定文を使うときだけ次の行の先頭の # を外す
+#message=こんにちは
 show_settings=1      # 流れる文字に設定ページの URL とアクセスコードを入れる (0.5.1〜、既定 1)。0 で入れない
 ```
 
@@ -243,6 +247,8 @@ show_settings=1      # 流れる文字に設定ページの URL とアクセス�
 | `lat` / `lon` | 35.6812 / 139.7671 (東京駅) | Open-Meteo に小数 4 桁で渡す |
 | `tz` | +9 | 表示だけに使う。天気の「今日」は Open-Meteo が座標から決める (`timezone=auto`) |
 | `place` | 東京 | 空なら既定のまま |
+| `news` | 1 | 1 はニュース、0 は URL。固定文があれば固定文を優先 |
+| `news_topics` | 上記 | [検索語](news-ticker.md) を縦棒で区切る。最大 5 件、各 80 バイト |
 | `message_url` | 上記 | `http://` / `https://` で始まること。最大 256 バイト |
 | `scroll` | 1 | |
 | `power_display` | normal | 大型表示 `large` / グラフ付き `graph` / 電気代 `cost`。Matter が無効なら従来の画面 |
@@ -254,7 +260,7 @@ show_settings=1      # 流れる文字に設定ページの URL とアクセス�
 | `rotate` | 0 | `0` = 通常、`180` = 画面全体を180度回転。デバイスを逆さに置く場合に使う。設定ページから保存すると次のフレームから反映し、再起動後も保持する |
 | `status` | `auto` | `auto` / `full` / `compact` |
 | `sdfast` | 1 | `0` / `1` |
-| `message` | (無し) | 0.5.0〜。512 バイトまで。空 / 行が無ければ `message_url` から取得。設定ページの「この端末で決める」が書く |
+| `message` | (無し) | 0.5.0〜。512 バイトまで。空 / 行が無ければ `news` に従う。設定ページの「この端末で決める」が書く |
 | `show_settings` | 1 | 0.5.1〜。`0` / `1`。設定ページの「流れる文字に設定 URL とコードを入れる」が書く (§1.3)。**1 の間は LCD を見られる人なら誰でも設定を変えられる** ([settings-server.md §4](settings-server.md)) |
 | `debug_crash` | (無し) | `boot` (ticker.txt を読んだ直後) / `ota` (最初の OTA 確認の直前) / `slideshow` (最初の写真を読み始めたとき) / `none`。**buy 済みの版の通常起動でだけ効く** (TBYB の buy 待ちと回復モードでは無視。回復モードは ticker.txt を読まない)。2 回で回復モードになり、10 分ごとに通常モードを試してまた落ちる。消せば次の通常モードの試行で元に戻る |
 
@@ -312,7 +318,7 @@ src/font/shinonome.rs    東雲フォント (14 ドット) の検索と描画
 tools/bdf2bin.py         BDF → テーブル (JIS X 0208 / JIS X 0201 / Unicode 符号の BDF に対応)
 tools/ticker-tests/      上の純粋なモジュールをホストでテストする (cd tools/ticker-tests && cargo test)。
                          boot_sim.rs は起動の流れの模擬 (故障の注入、§8.7)。CI の build ジョブで毎回走り、失敗すれば Release も作られない
-ticker/message.txt       流れる文字の既定の取得元
+ticker/message.txt       URL モード (news=0) の既定の取得元
 ```
 
 描画は毎フレーム (≈16.6 ms) 全画面をバックバッファへ描き直して `present()` (垂直ブランキングでフロントへ

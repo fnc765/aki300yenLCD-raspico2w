@@ -15,6 +15,10 @@ pub mod config;
 pub mod digits;
 #[path = "../../../src/ticker/health.rs"]
 pub mod health;
+#[path = "../../../src/ticker/news.rs"]
+pub mod news;
+#[cfg(test)]
+mod news_tests;
 #[path = "../../../src/ticker/usb_access.rs"]
 pub mod usb_access;
 #[path = "../../../src/lcd/scan.rs"]

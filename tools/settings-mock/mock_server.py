@@ -43,6 +43,8 @@ STATE = {
         "status": "auto",
         "scroll": 1,
         "show_settings": True,
+        "news": True,
+        "news_topics": "VRChat|電子工作|AI|アイマス|FF14",
         "message_url": "https://raw.githubusercontent.com/fnc765/aki300yenLCD-raspico2w/main/ticker/message.txt",
         "local_message": False,
         "message": "",
@@ -130,7 +132,7 @@ class Handler(BaseHTTPRequestHandler):
                 "wifi": "aterm-abff4a-g 192.168.200.130",
                 "ntp": "ok s1",
                 "weather": "ok",
-                "message_state": "ok(local)" if STATE["settings"]["local_message"] else "ok",
+                "message_state": "ok(local)" if STATE["settings"]["local_message"] else "ok(news)" if STATE["settings"]["news"] else "ok",
                 "ota": "OTA: up to date (latest 0.5.0), next check in 41s",
                 "ota_tone": "ok",
                 "ident": "ticker v0.5.0 via OTA",
@@ -227,7 +229,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def save(self, form):
         s = STATE["settings"]
-        allowed = {"place", "lat", "lon", "tz", "layout", "rotate", "slide", "status", "scroll", "message", "message_url", "images", "show_settings", "power_display", "power_minutes", "power_price"}
+        allowed = {"place", "lat", "lon", "tz", "layout", "rotate", "slide", "status", "scroll", "message", "message_url", "images", "show_settings", "power_display", "power_minutes", "power_price", "news", "news_topics"}
         for key, values in form.items():
             if key not in allowed:
                 return self.fail(400, "知らない設定の名前です")
@@ -273,9 +275,13 @@ class Handler(BaseHTTPRequestHandler):
                     n = int(v)
                     assert 1 <= n <= 8
                     s["scroll"] = n
-                elif key == "show_settings":
+                elif key in ("show_settings", "news"):
                     assert v in ("0", "1")
-                    s["show_settings"] = v == "1"
+                    s[key] = v == "1"
+                elif key == "news_topics":
+                    topics = v.split('|')
+                    assert not v or (len(topics) <= 5 and all(t.strip() and len(t.strip().encode()) <= 80 and not any(ord(c) < 32 or ord(c) == 127 for c in t) for t in topics))
+                    s[key] = v or "VRChat|電子工作|AI|アイマス|FF14"
                 elif key == "message":
                     assert len(v.encode()) <= 512
                     s["message"] = v

@@ -14,6 +14,7 @@ pub mod civil;
 pub mod config;
 pub mod digits;
 pub mod health;
+pub mod news;
 pub mod power;
 pub mod sntp;
 pub mod slideshow;
