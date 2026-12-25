@@ -303,6 +303,9 @@ pub struct Round {
     pub web: bool,
     /// Matter power read returned once, or no private identity was configured.
     pub matter: bool,
+    /// 電力履歴のフラッシュ記録の読み戻しを 1 回試した (1.0.1〜。電力の設定が無い / data 区画が無い /
+    /// NTP が 1 回失敗して時刻がまだ無いときは、試すものが無いので済み)
+    pub power_log: bool,
 }
 
 impl Round {
@@ -315,6 +318,7 @@ impl Round {
         slideshow: true,
         web: true,
         matter: true,
+        power_log: true,
     };
 
     pub fn done(&self) -> bool {
@@ -327,6 +331,7 @@ impl Round {
             (self.sd_config, "sd"),
             (self.web, "web"),
             (self.ntp, "ntp"),
+            (self.power_log, "powerlog"),
             (self.weather, "weather"),
             (self.message, "message"),
             (self.slideshow, "photo"),

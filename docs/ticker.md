@@ -290,7 +290,8 @@ src/bin/ticker.rs        main (ウォッチドッグ → 起動の方針 → LCD
                          panic / HardFault / DefaultHandler (記録してリセット、§8)
 src/supervisor.rs        ウォッチドッグ (0.4.2〜 main の最初から) + 生存確認 + buy 待ちの締め切り + MSPLIM + スタックの塗り (§8)
 src/boot_policy.rs       起動の方針 (通常 / 回復 / 他方区画)、buy 条件、SCRATCH の語、data 区画の記録 (0.4.2〜、純粋、§8)
-src/persist.rs           data 区画の記録の読み書き (Wi-Fi の資格情報の写し、入れない版。0.4.2〜)
+src/persist.rs           data 区画の記録の読み書き (Wi-Fi の資格情報の写し、入れない版。0.4.2〜)、電力履歴の記録のフラッシュ操作 (1.0.1〜)
+src/ticker/power_log.rs  電力履歴のフラッシュ記録 (追記の輪、CRC、電源断の扱い。1.0.1〜、純粋、matter-power.md)
 src/noinline.rs          大きな future の poll をインライン展開させない包み (スタック対策、0.4.2〜)
 src/ticker/health.rs     止まったタスクの判定、`last reset: ...` の文字列 (純粋、ホストのテストあり)
 src/web/                 設定ページ (0.5.0〜、settings-server.md): server.rs (待ち受け、要求の処理、SD の読み書き、ticker.txt の安全な書き換え)、
@@ -447,7 +448,7 @@ buy 待ちの版は、次が **全部** 揃ってから 25 s (`BUY_SETTLE_MS`) �
 |---|---|---|
 | (a) | Wi-Fi に join して DHCP で IP を得た | `wifi` |
 | (b) | OTA の manifest 確認が TLS + HTTP を最後まで通った (manifest.json を解釈できた、またはリダイレクトを追った後の 404 / 5xx などの確定したステータス。`boot_policy::classify_check`) | `ota` |
-| (c) | NTP / 天気 / 文字 / SD の設定 / 最初の写真を 1 回ずつ試した (成否は問わない、落ちずに戻った)。0.5.0〜 設定ページのサーバが待ち受けを始めた | `sd` `web` `ntp` `weather` `message` `photo` |
+| (c) | NTP / 天気 / 文字 / SD の設定 / 最初の写真を 1 回ずつ試した (成否は問わない、落ちずに戻った)。0.5.0〜 設定ページのサーバが待ち受けを始めた。0.6.1〜 Matter の電力を 1 回読んだ。1.0.1〜 電力履歴のフラッシュ記録を読み戻した ([matter-power.md](matter-power.md)) | `sd` `web` `ntp` `powerlog` `weather` `message` `photo` `matter` |
 | (d) | main / 取得 / 描画 (/ 設定ページの要求の処理中は web) の生存確認が揃っている (途中で Wi-Fi が落ちる / 途切れたら 25 s を数え直す) | `health` / `settle 12s` |
 
 - 締め切りは起動から **180 s** (0.4.1 は 120 s)。過ぎたら buy せず、ウォッチドッグの再ロードをやめて 8 s 後に旧版へ戻る。

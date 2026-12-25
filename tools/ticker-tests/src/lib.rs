@@ -29,6 +29,11 @@ mod s18_release_tests;
 pub mod lcd_scan;
 #[path = "../../../src/ticker/power.rs"]
 pub mod power;
+/// 電力履歴のフラッシュ記録 (1.0.1〜、純粋)。NOR フラッシュの模擬で電源断を注入する
+#[path = "../../../src/ticker/power_log.rs"]
+pub mod power_log;
+#[cfg(test)]
+mod power_log_tests;
 #[path = "../../../src/ticker/sntp.rs"]
 pub mod sntp;
 #[path = "../../../src/ticker/weather.rs"]
@@ -682,7 +687,9 @@ mod tests {
         assert_eq!(g.tick(&BuyInputs { ota_proved: false, ..all }), BuyStep::Waiting { missing: "ota" });
         let partial = Round { sd_config: true, web: true, ntp: true, ..Round::default() };
         assert_eq!(g.tick(&BuyInputs { round: Round { web: false, ..Round::DONE }, ..all }), BuyStep::Waiting { missing: "web" });
-        assert_eq!(g.tick(&BuyInputs { round: partial, ..all }), BuyStep::Waiting { missing: "weather" });
+        // 電力履歴の読み戻し (1.0.1〜) は NTP の次
+        assert_eq!(g.tick(&BuyInputs { round: partial, ..all }), BuyStep::Waiting { missing: "powerlog" });
+        assert_eq!(g.tick(&BuyInputs { round: Round { power_log: true, ..partial }, ..all }), BuyStep::Waiting { missing: "weather" });
         assert_eq!(g.tick(&BuyInputs { healthy: false, ..all }), BuyStep::Waiting { missing: "health" });
         // 揃ってから 25 s
         assert_eq!(g.tick(&BuyInputs { now_ms: 40_000, ..all }), BuyStep::Settling { left_ms: 25_000 });

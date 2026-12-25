@@ -5,6 +5,7 @@
 //! - [`weather`] — Open-Meteo の JSON の解釈と WMO 天気コードの日本語化
 //! - [`sntp`] — SNTP (RFC 4330) の 48 バイトパケットの組み立て / 解釈 (純粋)、[`sntp_net`]: embassy-net (UDP) での問い合わせ
 //! - [`digits`] — 時計用の大きな数字 (5×7 ドット、拡大描画)
+//! - [`power`] — Matter の消費電力の履歴 (グラフ / 電気代)、[`power_log`]: その履歴をフラッシュに残す記録 (1.0.1〜、純粋)
 //! - [`health`] — 止まったタスクの判定、前回のリセット理由の表示、連続クラッシュの回数 (0.4.1〜、純粋)
 //!
 //! `civil` / `config` / `weather` / `digits` / `sntp` / `health` は `core` (+ heapless / serde) だけに
@@ -16,6 +17,7 @@ pub mod digits;
 pub mod health;
 pub mod news;
 pub mod power;
+pub mod power_log;
 pub mod sntp;
 pub mod slideshow;
 pub mod sntp_net;
