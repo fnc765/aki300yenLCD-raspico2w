@@ -77,6 +77,8 @@ impl Sim {
 }
 
 impl LogFlash for Sim {
+    type Error = ();
+
     fn read(&mut self, offset: u32, buf: &mut [u8]) {
         let range = self.at(offset, buf.len());
         buf.copy_from_slice(&self.data[range]);
@@ -160,8 +162,8 @@ fn record_round_trips_and_damage_is_detected() {
 fn region_stays_inside_the_data_partition_and_off_the_other_records() {
     let region = Region::in_data_partition(DATA_START, DATA_SIZE, FLASH_SIZE).unwrap();
     // 先頭のセクタ (persist の Wi-Fi の写し / 入れない版) と最後のセクタ (VRChat のログイン) には重ならない
-    assert!(region.start() >= DATA_START + SECTOR_LEN);
-    assert!(region.end() <= DATA_START + DATA_SIZE - SECTOR_LEN);
+    assert_eq!(region.start(), DATA_START + 30 * SECTOR_LEN);
+    assert_eq!(region.end(), DATA_START + 58 * SECTOR_LEN);
     assert_eq!(region.end() - region.start(), SECTORS * SECTOR_LEN);
     assert_eq!(region.start() % SECTOR_LEN, 0);
     // A/B のイメージ区画には届かない
@@ -388,4 +390,45 @@ fn graph_and_cost_come_back_after_a_power_loss() {
     }
     assert_eq!(sim.writes - writes, 2);
     assert!(sim.outside_untouched());
+}
+
+#[test]
+fn late_sync_drains_live_buckets_once_across_a_write_retry() {
+    const BOOT: u32 = 1_798_000_000;
+    let mut sim = Sim::new();
+    let (mut log, _) = sim.boot();
+    log.append(&mut sim, BOOT - 120, 987, &short(987)).unwrap();
+
+    let mut history = PowerHistory::new();
+    for t in (0..600).step_by(5) {
+        history.record(t, Some(100 * (1 + t / 120) as i64));
+    }
+    let mut log = Log::new(sim.region);
+    while log.scan_next(&mut sim, |r| {
+        assert!(history.restore(600, i64::from(BOOT) + 600, i64::from(r.unix_start), r.long, &r.short));
+    }) {}
+
+    let mut cursor = PowerHistory::log_cursor();
+    sim.fail_write = true;
+    for now in 600..606 {
+        let (next, sample) = history.next_log_sample(cursor, now).unwrap();
+        let start = BOOT + (now - sample.age_secs) as u32;
+        let result = log.append(&mut sim, start, sample.long, &sample.short);
+        if now == 600 {
+            assert_eq!(result, Err(AppendError::Write));
+            sim.fail_write = false;
+        } else {
+            result.unwrap();
+            cursor = next;
+        }
+    }
+    assert!(history.next_log_sample(cursor, 606).is_none());
+    let (_, records) = sim.boot();
+    assert_eq!(records.len(), 6);
+    assert_eq!(records[0].unix_start, BOOT - 120);
+    for (i, r) in records[1..].iter().enumerate() {
+        assert_eq!(r.unix_start, BOOT + i as u32 * 120);
+        assert_eq!(r.long, i as i32 + 1);
+        assert_eq!(r.short, [r.long; SHORT_PER_LONG]);
+    }
 }

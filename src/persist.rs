@@ -42,8 +42,7 @@ pub fn data_partition() -> Option<(u32, u32)> {
 
 /// 電力履歴の記録 (1.0.1〜、`ticker::power_log`)。data 区画が無い / 小さい機体では None (記録しない)。
 /// 範囲は先頭セクタ (下の `Record`) にも A/B のイメージ区画にも重ならない ([`power_log::Region`] が確かめる)
-pub fn open_power_log() -> Option<power_log::Log> {
-    let (start, size) = data_partition()?;
+pub fn open_power_log(start: u32, size: u32) -> Option<power_log::Log> {
     power_log::Region::in_data_partition(start, size, FLASH_SIZE as u32).map(power_log::Log::new)
 }
 
@@ -52,16 +51,18 @@ pub fn open_power_log() -> Option<power_log::Log> {
 pub struct LogIo<'a>(pub &'a mut OtaFlash);
 
 impl LogFlash for LogIo<'_> {
+    type Error = embassy_rp::flash::Error;
+
     fn read(&mut self, offset: u32, buf: &mut [u8]) {
         slot::read_storage(offset, buf);
     }
 
-    fn erase_sector(&mut self, offset: u32) -> Result<(), ()> {
-        self.0.blocking_erase(offset, offset + power_log::SECTOR_LEN).map_err(|_| ())
+    fn erase_sector(&mut self, offset: u32) -> Result<(), Self::Error> {
+        self.0.blocking_erase(offset, offset + power_log::SECTOR_LEN)
     }
 
-    fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), ()> {
-        self.0.blocking_write(offset, data).map_err(|_| ())
+    fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Self::Error> {
+        self.0.blocking_write(offset, data)
     }
 }
 

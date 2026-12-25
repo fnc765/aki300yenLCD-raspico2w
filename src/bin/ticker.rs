@@ -1594,7 +1594,7 @@ fn publish_power(update: matter::Update) {
 ///
 /// 失敗しても落ちない: 消去 / 書き込みの失敗は 3 回続いたらこの起動の間やめる (`power_log::MAX_FAILURES`)。
 async fn power_log_step(log: &mut power_log::Log, flash: &mut OtaFlash, cursor: &mut u64) {
-    let Some(unix_now) = news_now() else {
+    let Some(sync) = with_model(|m| m.clock) else {
         // NTP を 1 回試して時刻が無い: 一巡としては済み (読み戻しは時刻が分かった周に行う)
         if ROUND_NTP.load(Ordering::Relaxed) {
             ROUND_POWER_LOG.store(true, Ordering::Relaxed);
@@ -1603,15 +1603,19 @@ async fn power_log_step(log: &mut power_log::Log, flash: &mut OtaFlash, cursor: 
     };
     let now = Instant::now();
     let now_secs = now.as_millis() / 1000;
+    // Anchor whole uptime seconds to the same UTC epoch for the entire NTP sample.
+    // Rounding UTC and uptime independently can collapse adjacent backlogged buckets on restore.
+    let boot_unix = (sync.unix_millis - sync.at.as_millis() as i64).div_euclid(1000);
+    let unix_now = boot_unix + now_secs as i64;
     let mut io = persist::LogIo(flash);
     if !log.scanned() {
         let (mut records, mut restored) = (0u32, 0u32);
         loop {
-            let more = with_model(|m| {
-                log.scan_next(&mut io, |r| {
-                    records += 1;
-                    restored += u32::from(m.power_history.restore(now_secs, unix_now, i64::from(r.unix_start), r.long, &r.short));
-                })
+            let more = log.scan_next(&mut io, |r| {
+                records += 1;
+                restored += u32::from(with_model(|m| {
+                    m.power_history.restore(now_secs, unix_now, i64::from(r.unix_start), r.long, &r.short)
+                }));
             });
             if !more {
                 break;
@@ -2389,7 +2393,8 @@ async fn main(spawner: Spawner) {
     // --- data 区画: Wi-Fi の資格情報の写し (回復モード用) と、入れない版。変わったときだけ書く ---
     let mut flash: OtaFlash = Flash::new_blocking(p.FLASH);
     let mut blocked = 0;
-    if let Some(offset) = persist::data_offset() {
+    let data_partition = persist::data_partition();
+    if let Some((offset, _)) = data_partition {
         let stored = persist::read(offset);
         let mut record = stored.unwrap_or_default();
         if let Ok(c) = &credentials {
@@ -2578,7 +2583,7 @@ async fn main(spawner: Spawner) {
             blocked,
             crash_before_ota: debug_crash == DebugCrash::Ota,
             sd,
-            power_log: if power_enabled { persist::open_power_log() } else { None },
+            power_log: data_partition.filter(|_| power_enabled && ota_possible).and_then(|(start, size)| persist::open_power_log(start, size)),
         })))
         .unwrap();
 
