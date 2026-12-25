@@ -27,7 +27,8 @@ PIO + DMA で駆動し、その表示を持ったファームウェアを **Wi-F
   (`ticker.txt` の `show_settings=0` か設定ページで止められます)。
   v0.6.1 では、Pico 2 W が同じ LAN の Tapo P110M から Matter 経由で消費電力を読み、時計の下に表示します。
   v0.6.2 からは設定ページの「画面の向き」で画面全体を180度回転でき、デバイスを逆さに置いて使えます (SD の `rotate=180`、既定 `0`)。
-  v0.6.3 のソースには電力の大型表示と推移グラフを追加し、1分〜24時間の6つの期間を設定ページから選べます。履歴は起動中に RAM に蓄積します ([ticker.md §1.4](docs/ticker.md#14-電力を大きく表示する推移を見る-063))。
+  v0.6.3 のソースには電力の大型表示と推移グラフを追加し、1分〜24時間の6つの期間を設定ページから選べます ([ticker.md §1.4](docs/ticker.md#14-電力を大きく表示する推移を見る-063))。
+  v1.0.1 からは電力の履歴を内蔵フラッシュに約 32 時間ぶん残し、再起動や停電のあとも時刻が合うと元に戻ります ([matter-power.md](docs/matter-power.md#履歴を電源断の後も残す-101))。
   PC やクラウドの中継は不要です ([matter-power.md](docs/matter-power.md))。
 
 ## ハードウェア
@@ -206,7 +207,7 @@ ELF から配布物を作るには picotool 2.x が必要です:
 ```sh
 PICOTOOL=/path/to/picotool scripts/make-ota-image.sh target/thumbv8m.main-none-eabihf/release/ticker out
 #   → out/ticker.bin (OTA 用生イメージ) / out/ticker.uf2 / out/ticker.sha256
-scripts/make-manifest.sh out/ticker.bin 1.0.0 out/manifest.json
+scripts/make-manifest.sh out/ticker.bin 1.0.1 out/manifest.json
 scripts/make-partition-table.sh                 # partition/pico2w-ab.uf2
 ```
 

@@ -124,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             up = int(time.time() - STATE["boot"]) + 3 * 3600 + 12 * 60
             return self.json({
-                "version": "1.0.0",
+                "version": "1.0.1",
                 "uptime_s": up,
                 "ssid": "aterm-abff4a-g",
                 "ip": "192.168.200.130",
