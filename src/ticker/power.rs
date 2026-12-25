@@ -33,7 +33,7 @@ pub const SHORT_PER_LONG: usize = (LONG_STEP / SHORT_STEP) as usize;
 /// Bucket time is uptime plus this, so samples restored from before this boot keep non-negative
 /// buckets. A multiple of both steps: the bucket boundaries stay where uptime alone puts them.
 const HISTORY_BASE_SECS: u64 = 2 * 86_400;
-const _: () = assert!(HISTORY_BASE_SECS % LONG_STEP == 0 && LONG_STEP % SHORT_STEP == 0);
+const _: () = assert!(HISTORY_BASE_SECS.is_multiple_of(LONG_STEP) && LONG_STEP.is_multiple_of(SHORT_STEP));
 const _: () = assert!(HISTORY_BASE_SECS >= HISTORY_SLOTS as u64 * LONG_STEP);
 
 pub fn range_label(minutes: u16) -> &'static str {

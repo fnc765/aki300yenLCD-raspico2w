@@ -71,7 +71,8 @@ impl Record {
         out[4..8].copy_from_slice(&self.seq.to_le_bytes());
         out[8..12].copy_from_slice(&self.unix_start.to_le_bytes());
         out[12..16].copy_from_slice(&self.long.to_le_bytes());
-        for (chunk, value) in out[16..RECORD_LEN - 4].chunks_exact_mut(4).zip(self.short) {
+        let (chunks, _) = out[16..RECORD_LEN - 4].as_chunks_mut::<4>();
+        for (chunk, value) in chunks.iter_mut().zip(self.short) {
             chunk.copy_from_slice(&value.to_le_bytes());
         }
         let crc = crc32(&out[..RECORD_LEN - 4]);
@@ -109,11 +110,13 @@ pub fn crc32(data: &[u8]) -> u32 {
 
 /// フラッシュの操作 (本体は `OtaFlash`、ホストのテストは NOR の規則を確かめる模擬)。オフセットはストレージの先頭から
 pub trait LogFlash {
+    type Error;
+
     fn read(&mut self, offset: u32, buf: &mut [u8]);
     /// `offset` から 1 セクタ ([`SECTOR_LEN`]) を消す
-    fn erase_sector(&mut self, offset: u32) -> Result<(), ()>;
+    fn erase_sector(&mut self, offset: u32) -> Result<(), Self::Error>;
     /// 消してある所へ書く (ページの境目をまたいでよい)
-    fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), ()>;
+    fn write(&mut self, offset: u32, data: &[u8]) -> Result<(), Self::Error>;
 }
 
 /// 記録を置く範囲 (ストレージのオフセット)。この外は読みも書きもしない
@@ -128,7 +131,7 @@ impl Region {
     pub fn in_data_partition(data_start: u32, data_size: u32, flash_size: u32) -> Option<Self> {
         let first = FIRST_SECTOR * SECTOR_LEN;
         let end = first + SECTORS * SECTOR_LEN;
-        let fits = data_start % SECTOR_LEN == 0 && data_size >= end && data_start.checked_add(end).is_some_and(|e| e <= flash_size);
+        let fits = data_start.is_multiple_of(SECTOR_LEN) && data_size >= end && data_start.checked_add(end).is_some_and(|e| e <= flash_size);
         fits.then(|| Self { start: data_start + first })
     }
 
