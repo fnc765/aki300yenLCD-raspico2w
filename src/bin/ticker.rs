@@ -102,6 +102,7 @@ use pico2w_300yen_lcd::ticker::config::{self, ConfigSource, DebugCrash, LayoutNa
 use pico2w_300yen_lcd::ticker::health::{self, LastReset, Limits, Who};
 use pico2w_300yen_lcd::ticker::news::{self, FeedParser, NewsCache};
 use pico2w_300yen_lcd::ticker::power::{self, PowerConfig, PowerDisplay, PowerEnergy, PowerHistory, PowerState, PowerStatus, PowerTrend};
+use pico2w_300yen_lcd::ticker::power_log;
 use pico2w_300yen_lcd::ticker::slideshow::{self, SlideConfig};
 use pico2w_300yen_lcd::ticker::sntp::{self, SntpError};
 use pico2w_300yen_lcd::ticker::sntp_net::{self, SntpBuffers, Sync};
@@ -1286,6 +1287,8 @@ static ROUND_WEATHER: AtomicBool = AtomicBool::new(false);
 static ROUND_MESSAGE: AtomicBool = AtomicBool::new(false);
 /// 取得タスク → main: 設定ページのサーバが待ち受けを始めた (一巡の 1 つ、0.5.0〜)
 static ROUND_WEB: AtomicBool = AtomicBool::new(false);
+/// 取得タスク → main: 電力履歴の読み戻しを 1 回試した、または試すものが無い (一巡の 1 つ、1.0.1〜)
+static ROUND_POWER_LOG: AtomicBool = AtomicBool::new(false);
 /// 取得タスク (設定ページ) → main: 再起動してほしい (Wi-Fi の電源断に `Control` が要る)
 static WEB_REBOOT: AtomicBool = AtomicBool::new(false);
 
@@ -1311,6 +1314,8 @@ struct Jobs {
     crash_before_ota: bool,
     /// SD (設定ページの保存 / 写真。無ければ None)
     sd: Option<&'static SdVolumeManager>,
+    /// 電力履歴のフラッシュ記録 (電力の設定が無い / data 区画が無ければ None。1.0.1〜)
+    power_log: Option<power_log::Log>,
 }
 
 // ============================================================
@@ -1579,6 +1584,67 @@ fn publish_power(update: matter::Update) {
     });
 }
 
+/// 電力履歴のフラッシュ記録 (1.0.1〜、`ticker::power_log`、docs/matter-power.md) の 1 周分。
+///
+/// - 時刻 (NTP) が分かった最初の周: 記録を全部読んで、止まっていた時間を空けて履歴に戻す (グラフと電気代が続きから出る)。
+///   28 セクタを 1 つずつ読み、間で他のタスクへ譲る (フラッシュは読むだけ。かかった時間は `POWER_LOG_RESTORED ms=` に出す)。
+/// - その後: 終わった 2 分の区間を 1 周に 1 件だけ足す (数 ms)。70 分に 1 回、次のセクタを消す (割り込み禁止 50〜400 ms、
+///   OTA の書き込みと同じ。LCD の走査は SRAM だけを読むので乱れない)。
+/// - 時刻が無い間は何も書かない (記録に時刻が要る)。その間の区間は RAM の輪に残っていて、時刻が分かってから足す。
+///
+/// 失敗しても落ちない: 消去 / 書き込みの失敗は 3 回続いたらこの起動の間やめる (`power_log::MAX_FAILURES`)。
+async fn power_log_step(log: &mut power_log::Log, flash: &mut OtaFlash, cursor: &mut u64) {
+    let Some(unix_now) = news_now() else {
+        // NTP を 1 回試して時刻が無い: 一巡としては済み (読み戻しは時刻が分かった周に行う)
+        if ROUND_NTP.load(Ordering::Relaxed) {
+            ROUND_POWER_LOG.store(true, Ordering::Relaxed);
+        }
+        return;
+    };
+    let now = Instant::now();
+    let now_secs = now.as_millis() / 1000;
+    let mut io = persist::LogIo(flash);
+    if !log.scanned() {
+        let (mut records, mut restored) = (0u32, 0u32);
+        loop {
+            let more = with_model(|m| {
+                log.scan_next(&mut io, |r| {
+                    records += 1;
+                    restored += u32::from(m.power_history.restore(now_secs, unix_now, i64::from(r.unix_start), r.long, &r.short));
+                })
+            });
+            if !more {
+                break;
+            }
+            embassy_futures::yield_now().await;
+        }
+        // グラフ / 電気代を作り直させる
+        with_model(|m| m.power_gen = m.power_gen.wrapping_add(1));
+        ROUND_POWER_LOG.store(true, Ordering::Relaxed);
+        log::info!("POWER_LOG_RESTORED records={records} restored={restored} ms={}", now.elapsed().as_millis());
+        return;
+    }
+    if log.disabled() {
+        return;
+    }
+    let Some((next, sample)) = with_model(|m| m.power_history.next_log_sample(*cursor, now_secs)) else {
+        return;
+    };
+    let Ok(unix_start) = u32::try_from(unix_now - sample.age_secs as i64) else {
+        // 時刻がおかしい (1970 年より前 / 2106 年より後): この区間は記録しない
+        *cursor = next;
+        return;
+    };
+    match log.append(&mut io, unix_start, sample.long, &sample.short) {
+        Ok(()) => {
+            *cursor = next;
+            log::info!("POWER_LOG_APPEND unix={unix_start} dW={} ms={}", sample.long, now.elapsed().as_millis());
+        }
+        // 次の周に別の枠でもう一度 (3 回続いたらやめる)
+        Err(e) => log::warn!("POWER_LOG_APPEND_FAILED {} disabled={}", e.label(), log.disabled()),
+    }
+}
+
 /// 通常モード: 250 ms ごとに 1 つずつ: OTA 確認 (接続後の最初の仕事、以後 60 s ごと) > NTP > 天気 > 文字。
 /// 最初の OTA 確認が済むまでは他の取得も写真の読み込みも始めない (0.4.1〜。新しい版が壊れていても、
 /// 起動するたびに先に OTA 確認まで進めば、次の版で直せる)。
@@ -1613,6 +1679,11 @@ async fn jobs_task(work: NetWork) {
             if j.config.local_message {
                 // 流れる文字は ticker.txt の message= (取得するものが無い)
                 ROUND_MESSAGE.store(true, Ordering::Relaxed);
+            }
+            // 電力履歴の記録: 次に書く区間 (この起動より前の区間は読み戻した分で、書き直さない)
+            let mut power_cursor = PowerHistory::log_cursor();
+            if j.power_log.is_none() {
+                ROUND_POWER_LOG.store(true, Ordering::Relaxed);
             }
             loop {
                 supervisor::beat(Who::Jobs);
@@ -1714,6 +1785,14 @@ async fn jobs_task(work: NetWork) {
                         do_message(&j.net, j.bufs, &mut j.body[..], &j.config, &mut message_job).await;
                     }
                     ROUND_MESSAGE.store(true, Ordering::Relaxed);
+                }
+
+                // --- 電力履歴 (1.0.1〜): 最初の OTA 確認の後。毎周 1 件まで (読み戻しは最初の 1 回だけ) ---
+                if first_ota_done
+                    && !reboot_requested
+                    && let Some(log) = j.power_log.as_mut()
+                {
+                    power_log_step(log, &mut j.flash, &mut power_cursor).await;
                 }
 
                 if j.config.news && !j.config.local_message && ROUND_MESSAGE.load(Ordering::Relaxed)
@@ -2470,6 +2549,7 @@ async fn main(spawner: Spawner) {
     if power_config.is_some() { wifi::enable_matter(stack, &mut control, mac).await; }
     boot_trace::stage(Stage::WifiReady);
     supervisor::beat(Who::Main);
+    let power_enabled = power_config.is_some();
     if let Some(config) = power_config {
         spawner.spawn(matter_task(stack, config)).unwrap();
     } else {
@@ -2498,6 +2578,7 @@ async fn main(spawner: Spawner) {
             blocked,
             crash_before_ota: debug_crash == DebugCrash::Ota,
             sd,
+            power_log: if power_enabled { persist::open_power_log() } else { None },
         })))
         .unwrap();
 
@@ -2522,6 +2603,7 @@ async fn main(spawner: Spawner) {
                 slideshow: slideshow::FIRST_DONE.load(Ordering::Relaxed),
                 web: ROUND_WEB.load(Ordering::Relaxed),
                 matter: matter::FIRST_DONE.load(Ordering::Relaxed),
+                power_log: ROUND_POWER_LOG.load(Ordering::Relaxed),
             };
             let healthy = supervisor::all_alive() && supervisor::alive(Who::Render, 2_000);
             if ticks.is_multiple_of(40) {

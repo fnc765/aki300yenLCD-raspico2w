@@ -1,0 +1,17 @@
+{
+  "power_display": "graph",
+  "power_minutes": 1440,
+  "power": {"milliwatts": 212400, "status": "fresh"},
+  "power_price": "31",
+  "power_now_secs": 86400,
+  "power_spans": [
+    {"from_secs": 0, "to_secs": 21600, "milliwatts": 95000},
+    {"from_secs": 21600, "to_secs": 28800, "milliwatts": 640000},
+    {"from_secs": 28800, "to_secs": 57600, "milliwatts": 130000},
+    {"from_secs": 57600, "to_secs": 72000, "milliwatts": 420000},
+    {"from_secs": 75600, "to_secs": 86401, "milliwatts": 212400}
+  ],
+  "background": "../samples/SUNSET.BMP",
+  "message": "停電から復帰した後の 24 時間グラフ。止まっていた 1 時間は空白のまま。",
+  "status": {"version": "v1.0.1"}
+}

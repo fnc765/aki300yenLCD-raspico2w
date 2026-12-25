@@ -31,7 +31,8 @@ buy 待ちの版は次が **全部** 揃ってから `BUY_SETTLE_MS` (25 s) 健�
   = manifest.json を解釈できた、404 (Release 無し)、またはリダイレクトを追った後の確定した HTTP ステータス (5xx 等、`CheckFailure::FinalStatus`)。
   DNS / TCP / TLS / 時間切れ (`Transport`)、ヘッダ溢れ・構文エラー・切れた manifest (`BadResponse`) は **証拠にならない**。
   buy 待ち中は `PENDING_OTA_RETRY_MS` (10 s) ごとに再試行、manifest を読むだけ (ダウンロードしない)。
-- (c) `Round` の全項目を 1 回ずつ試した (成否不問、落ちずに戻った): `sd_config` / `web` (0.5.0〜 設定ページの待ち受け) / `ntp` / `weather` / `message` / `slideshow`。
+- (c) `Round` の全項目を 1 回ずつ試した (成否不問、落ちずに戻った): `sd_config` / `web` (0.5.0〜 設定ページの待ち受け) / `ntp` /
+  `power_log` (1.0.1〜 電力履歴のフラッシュ記録の読み戻し) / `weather` / `message` / `slideshow` / `matter`。
   ticker では `src/bin/ticker.rs` main ループの `Round { .. }` 組み立て (`ROUND_*` / `slideshow::FIRST_DONE`)。
   **起動時に動く機能を足したら、必ず `Round` に項目を足して buy 条件に入れる** (`Round::first_missing` の表示名も)。
 - (d) 生存確認が揃っている (`supervisor::all_alive()` と `alive(Who::Render, 2_000)`)。途切れたら 25 s を数え直す。
@@ -67,6 +68,13 @@ buy 待ちの版は次が **全部** 揃ってから `BUY_SETTLE_MS` (25 s) 健�
   (`sdcard::with_deadline`)。`Who::Web` (20 s) は処理中だけ監視 (進むたびに `beat`、終わったら `park`)。
 - SD はスライドショーと `slideshow::SD_LOCK` で分け合う (待つのは 6 s まで)。書くときは `TICKER.NEW` → 読み戻し → `TICKER.BAK` →
   `TICKER.TXT` → 読み戻し。状態を変える要求はアクセスコード + Host / Origin の確認。新しい API もこの検査の内側に置く。
+
+### 2.3.2 電力履歴のフラッシュ記録 (1.0.1〜、`src/ticker/power_log.rs`、docs/matter-power.md)
+
+- **取得タスクの毎周の最後に 1 件まで** (`power_log_step`)。最初の OTA 確認の後だけ。専用タスクにしない。**回復モードでは読まない・書かない**。
+- 書くのは data 区画のセクタ 30〜57 だけ (`power_log::Region`)。セクタ 0 (`persist` の `Record` = 回復モードの Wi-Fi) と A/B の区画に
+  届く変更をしない。範囲や 1 件の形を変えるときは `power_log_tests` (NOR の模擬、電源断の注入) を通す。
+- 消去 / 書き込みの失敗は 3 回続いたらその起動の間やめる。フラッシュを叩き続けるループを足さない。
 
 ### 2.4 回復モード (`boot_policy::decide` → `Mode::Recovery`、`jobs_task` の `NetWork::Recovery`、`src/ui/recovery.rs`)
 

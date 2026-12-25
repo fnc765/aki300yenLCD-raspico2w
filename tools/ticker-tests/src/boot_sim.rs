@@ -40,6 +40,8 @@ pub enum St {
     /// 設定ページのサーバの待ち受け開始 (0.5.0〜)
     Web,
     Ntp,
+    /// 電力履歴のフラッシュ記録の読み戻し (1.0.1〜。時刻が要るので NTP の後)
+    PowerLog,
     Weather,
     Message,
     Slideshow,
@@ -47,7 +49,7 @@ pub enum St {
 }
 
 /// 通常モードの段階と所要時間 (ms)
-const NORMAL: [(St, u64); 12] = [
+const NORMAL: [(St, u64); 13] = [
     (St::Display, 100),
     (St::Sd, 800),
     (St::Cyw43, 1_500),
@@ -56,6 +58,7 @@ const NORMAL: [(St, u64); 12] = [
     (St::OtaTls, 6_000),
     (St::Web, 200),
     (St::Ntp, 1_000),
+    (St::PowerLog, 100),
     (St::Weather, 3_000),
     (St::Message, 3_000),
     (St::Slideshow, 2_000),
@@ -470,6 +473,7 @@ impl Board {
                 },
                 St::Web => round.web = true,
                 St::Ntp => round.ntp = true,
+                St::PowerLog => round.power_log = true,
                 St::Weather => round.weather = true,
                 St::Message => round.message = true,
                 St::Slideshow => round.slideshow = true,
@@ -709,6 +713,7 @@ fn stage_name(st: St) -> &'static str {
         St::OtaTls => "ota-tls",
         St::Web => "web",
         St::Ntp => "ntp",
+        St::PowerLog => "powerlog",
         St::Weather => "weather",
         St::Message => "message",
         St::Slideshow => "slideshow",
@@ -954,6 +959,42 @@ fn both_slots_broken_is_the_documented_limit() {
     assert!(b.proved_times().is_empty());
     // 他方区画へ戻そうとするのは 1 回だけ (空なので同じ版がまた起動し、以後は回復モードのまま)
     assert_eq!(b.log.iter().filter(|e| matches!(e, Ev::Fallback { .. })).count(), 1);
+}
+
+/// 電力履歴の読み戻し (1.0.1〜) で落ちる / 止まる版: buy されず旧版へ戻り、直した版で直る。
+/// 読み戻しは最初の OTA 確認と NTP の後にしか動かないので、どの起動でも OTA 確認は先に済んでいる。回復モードには無い
+/// (回復モードはフラッシュの記録を読まないので、記録の中身で落ちる版でも回復モードの OTA は通る)
+#[test]
+fn power_log_restore_hang_or_crash_is_never_bought_and_ota_still_runs() {
+    assert!(!RECOVERY.iter().any(|(st, _)| *st == St::PowerLog), "recovery mode must not read the power log");
+    let at = |stage| NORMAL.iter().position(|(st, _)| *st == stage).unwrap();
+    assert!(at(St::OtaTls) < at(St::PowerLog), "the power log is read only after the first OTA check");
+    assert!(at(St::Ntp) < at(St::PowerLog), "the power log needs the clock");
+    for fail in [Fail::Crash(St::PowerLog), Fail::Hang(St::PowerLog)] {
+        let v2 = Image {
+            version: V2,
+            fail: Some(fail),
+            recovery_fail: None,
+        };
+        let b = scenario(v2, |_| {});
+        assert!(!b.bought.contains(&V2), "{fail:?}: bought");
+        assert_eq!(b.running(), Some(V3), "{fail:?}");
+        let v2_boots: Vec<u64> = b
+            .log
+            .iter()
+            .filter_map(|e| match e {
+                Ev::Boot { t, version: V2, .. } => Some(*t),
+                _ => None,
+            })
+            .collect();
+        assert!(!v2_boots.is_empty());
+        for boot in &v2_boots {
+            assert!(
+                b.log.iter().any(|e| matches!(e, Ev::Proved { t, version: V2, .. } if *t > *boot && *t < *boot + 60_000)),
+                "{fail:?}: v2 boot at {boot} reached no OTA check"
+            );
+        }
+    }
 }
 
 /// 設定ページのサーバ (0.5.0〜) が待ち受けの開始 / 最初の要求で落ちる / 止まる版: buy されず旧版へ戻り、
